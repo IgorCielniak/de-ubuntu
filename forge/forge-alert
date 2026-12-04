@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""hourly: Forgejo up, runner online, push mirrors to GitHub without errors -> ntfy on change / daily"""
+import json, os, hashlib, subprocess, time, urllib.request
+API = "http://192.168.1.206:3000/api/v1"; T = open("/root/.forgejo-token").read().strip()
+def get(p):
+    with urllib.request.urlopen(urllib.request.Request(API + p, headers={"Authorization": "token " + T}), timeout=30) as r:
+        return json.loads(r.read())
+problems = []
+try:
+    urllib.request.urlopen("http://192.168.1.206:3000/api/healthz", timeout=20)
+    runners = get("/admin/actions/runners")
+    if not any(r.get("status") in ("idle", "active") for r in runners):
+        problems.append("CI runner offline (CT 102: systemctl status forgejo-runner)")
+    page = 1
+    while True:
+        repos = get(f"/repos/search?limit=50&page={page}").get("data", [])
+        if not repos: break
+        for r in repos:
+            for m in get(f"/repos/{r['full_name']}/push_mirrors"):
+                if m.get("last_error"):
+                    problems.append(f"mirror {r['full_name']} -> GitHub failed: {m['last_error'][:120]}")
+        page += 1
+except Exception as e:
+    problems.append(f"Forgejo not reachable: {e}")
+state = "/var/lib/forge-alert"; os.makedirs(state, exist_ok=True); f = state + "/hash"
+h = hashlib.sha1("\n".join(problems).encode()).hexdigest()[:12]
+last = open(f).read().strip() if os.path.exists(f) else ""
+age = time.time() - os.path.getmtime(f) if os.path.exists(f) else 1e9
+def send(title, prio, tags, msg):
+    subprocess.run(["/usr/local/sbin/ntfy-send", title, str(prio), tags], input=msg.encode(), check=True)
+if problems and (h != last or age > 86400):
+    send("Git server: problem", 4, "warning", "\n".join(problems)); open(f, "w").write(h)
+elif not problems and last not in ("", "ok"):
+    send("Git server: OK", 2, "white_check_mark", "Everything is back to normal."); open(f, "w").write("ok")
+print("\n".join(problems) or "all good")
