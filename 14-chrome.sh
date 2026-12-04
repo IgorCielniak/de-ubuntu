@@ -43,7 +43,9 @@ chmod 644 "$SRC/google-chrome.sources"
 
 # other sources (PPAs) may fail, Google's must work
 apt-get update || echo "!! some sources failed to update, continuing if Google's worked"
-apt-cache policy google-chrome-stable | grep -q 'Candidate: [0-9]' || { echo "google-chrome-stable not found, Google repo failed"; exit 1; }
+# (no "grep -q" in pipes here: it stops reading early, and with pipefail that counts as failure)
+pol=$(apt-cache policy google-chrome-stable)
+grep 'Candidate: [0-9]' <<<"$pol" >/dev/null || { echo "google-chrome-stable not found, Google repo failed"; exit 1; }
 apt-get install -y google-chrome-stable libnss3-tools
 
 # Chrome registers itself as x-www-browser with priority 200: keep Firefox
@@ -53,7 +55,10 @@ done
 
 # check what the package left: Google's key in its keyring, exactly one Google source
 pk=/usr/share/keyrings/google-chrome.gpg
-[[ ! -f $pk ]] || GNUPGHOME="$T/gnupg" gpg --batch --show-keys --with-colons "$pk" | grep -q "^fpr:::::::::$GFP:" || echo "!! $pk does not hold Google's key, check it"
+if [[ -f $pk ]]; then
+  keys=$(GNUPGHOME="$T/gnupg" gpg --batch --show-keys --with-colons "$pk")
+  grep "^fpr:::::::::$GFP:" <<<"$keys" >/dev/null || echo "!! $pk does not hold Google's key, check it"
+fi
 rm -f "$SRC/google-chrome.list"
 mapfile -t g < <(grep -rlsE 'dl\.google\.com/linux/chrome' /etc/apt/sources.list "$SRC" || true)
 [[ ${#g[@]} -le 1 ]] || echo "!! more than one Google Chrome source: ${g[*]}"
