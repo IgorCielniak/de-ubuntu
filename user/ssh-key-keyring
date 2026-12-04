@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""ssh-key-keyring — keep the SSH key passphrase in the login keyring (unlocked through the TPM at
+login), so the key is loaded into the agent without typing anything.
+
+  ssh-key-keyring save     ask for the passphrase once, check it, store it in the keyring
+  ssh-key-keyring load     load ~/.ssh/id_ed25519 into the agent (run from ~/.xprofile)
+  ssh-key-keyring forget   remove the stored passphrase
+  ssh-key-keyring askpass  (internal: SSH_ASKPASS helper, prints the passphrase)
+"""
+import getpass, os, subprocess, sys
+import gi
+gi.require_version("Secret", "1")
+from gi.repository import Secret
+
+KEY = os.path.expanduser("~/.ssh/id_ed25519")
+SCHEMA = Secret.Schema.new("org.x280.SshKeyPassphrase", Secret.SchemaFlags.NONE,
+                           {"key": Secret.SchemaAttributeType.STRING})
+ATTRS = {"key": KEY}
+AGENT = os.environ.get("SSH_AUTH_SOCK") or f"/run/user/{os.getuid()}/gcr/ssh"
+
+
+def stored():
+    return Secret.password_lookup_sync(SCHEMA, ATTRS, None)
+
+
+def passphrase_ok(p):
+    r = subprocess.run(["ssh-keygen", "-y", "-P", p, "-f", KEY], capture_output=True)
+    return r.returncode == 0
+
+
+cmd = sys.argv[1] if len(sys.argv) > 1 else "load"
+if cmd == "askpass":
+    print(stored() or "")
+elif cmd == "save":
+    p = getpass.getpass(f"Passphrase of {KEY}: ")
+    if not passphrase_ok(p):
+        sys.exit("wrong passphrase, nothing stored")
+    Secret.password_store_sync(SCHEMA, ATTRS, Secret.COLLECTION_DEFAULT, "SSH key passphrase (id_ed25519)", p, None)
+    print("stored in the login keyring; loading the key now")
+    os.execv(sys.argv[0], [sys.argv[0], "load"])
+elif cmd == "load":
+    env = dict(os.environ, SSH_AUTH_SOCK=AGENT)
+    fp = subprocess.run(["ssh-keygen", "-lf", KEY + ".pub"], capture_output=True, text=True).stdout.split()[1]
+    if fp in subprocess.run(["ssh-add", "-l"], capture_output=True, text=True, env=env).stdout:
+        print("key already in the agent"); sys.exit(0)
+    if not stored():
+        sys.exit("no passphrase stored: run  ssh-key-keyring save")
+    env.update(SSH_ASKPASS=os.path.abspath(sys.argv[0]) + "-askpass", SSH_ASKPASS_REQUIRE="force", DISPLAY=os.environ.get("DISPLAY", ":0"))
+    r = subprocess.run(["ssh-add", KEY], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+    print("key loaded into the agent" if r.returncode == 0 else "ssh-add failed: " + r.stderr.strip())
+    sys.exit(r.returncode)
+elif cmd == "forget":
+    Secret.password_clear_sync(SCHEMA, ATTRS, None)
+    print("removed")
+else:
+    sys.exit(__doc__)

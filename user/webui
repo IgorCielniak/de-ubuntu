@@ -1,5 +1,7 @@
 #!/bin/sh
 # webui [on|off|status] — Proxmox web UI through SSH at https://localhost:8006
+# use the keyring's ssh-agent (key unlocked once per login) even when started outside a terminal
+: "${SSH_AUTH_SOCK:=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gcr/ssh}"; export SSH_AUTH_SOCK
 case ${1:-status} in
 on)
     if ssh -O check server-web 2>/dev/null; then echo "already on: https://localhost:8006"; exit 0; fi
