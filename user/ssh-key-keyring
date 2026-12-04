@@ -39,10 +39,9 @@ elif cmd == "save":
     print("stored in the login keyring; loading the key now")
     os.execv(sys.argv[0], [sys.argv[0], "load"])
 elif cmd == "load":
+    # always add: the GNOME (gcr) agent lists ~/.ssh keys even while they are locked,
+    # so "already listed" doesn't mean usable; adding again is harmless
     env = dict(os.environ, SSH_AUTH_SOCK=AGENT)
-    fp = subprocess.run(["ssh-keygen", "-lf", KEY + ".pub"], capture_output=True, text=True).stdout.split()[1]
-    if fp in subprocess.run(["ssh-add", "-l"], capture_output=True, text=True, env=env).stdout:
-        print("key already in the agent"); sys.exit(0)
     if not stored():
         sys.exit("no passphrase stored: run  ssh-key-keyring save")
     env.update(SSH_ASKPASS=os.path.abspath(sys.argv[0]) + "-askpass", SSH_ASKPASS_REQUIRE="force", DISPLAY=os.environ.get("DISPLAY", ":0"))
