@@ -15,7 +15,10 @@ done
 
 echo "== non-secret files: reinstall from the repo"
 install -m644 "$B/known_hosts" "$B/excludes" "$R/"; install -m644 "$B/backup.conf" "$R/backup.conf"
-ssh-keygen -lf "$R/known_hosts" | awk '{print "  pinned:", $2}' | sort -u
+for h in "[213.156.100.120]:222" 192.168.1.204; do
+  fp=$(ssh-keygen -F "$h" -f "$R/known_hosts" | grep -v '^#' | ssh-keygen -lf - 2>/dev/null | awk '{print $2}')
+  echo "  $h -> ${fp:-NO KEY}"
+done
 
 echo "== SSH key"
 if ! ssh-keygen -y -f "$R/ssh_key" >/dev/null 2>&1; then
