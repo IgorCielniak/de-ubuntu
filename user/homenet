@@ -1,0 +1,36 @@
+#!/bin/sh
+# homenet [on|off|status] [url] — browse your home network (router etc.) through the server.
+# Opens a SOCKS proxy over SSH and a separate Firefox profile that uses it; your normal Firefox is untouched.
+: "${SSH_AUTH_SOCK:=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gcr/ssh}"; export SSH_AUTH_SOCK
+PORT=1080
+CP="$HOME/.ssh/cm-homenet-%r@%h:%p"
+PROFILE="$HOME/.cache/homenet-firefox"
+ssh_() { ssh -o ControlPath="$CP" "$@" server; }
+case ${1:-status} in
+on)
+    if ! ssh_ -O check 2>/dev/null; then
+        echo "connecting..."
+        ssh -fN -o ConnectTimeout=40 -o ControlMaster=yes -o ControlPath="$CP" -o ControlPersist=yes \
+            -o ExitOnForwardFailure=yes -D 127.0.0.1:$PORT server || { echo "failed" >&2; exit 1; }
+    fi
+    mkdir -p "$PROFILE"
+    cat > "$PROFILE/user.js" <<P
+user_pref("network.proxy.type", 1);
+user_pref("network.proxy.socks", "127.0.0.1");
+user_pref("network.proxy.socks_port", $PORT);
+user_pref("network.proxy.socks_version", 5);
+user_pref("network.proxy.socks_remote_dns", true);
+user_pref("network.proxy.no_proxies_on", "");
+user_pref("network.proxy.allow_hijacking_localhost", true);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+P
+    firefox --no-remote --profile "$PROFILE" "${2:-https://192.168.1.1/}" >/dev/null 2>&1 &
+    echo "on: separate Firefox window browses as if at home (router: https://192.168.1.1). 'homenet off' to close" ;;
+off)
+    ssh_ -O exit 2>/dev/null && echo "off" || echo "was not on" ;;
+status)
+    ssh_ -O check 2>/dev/null && echo "on (SOCKS 127.0.0.1:$PORT)" || echo "off" ;;
+*) echo "usage: homenet [on|off|status] [url]" >&2; exit 2 ;;
+esac
