@@ -5,7 +5,8 @@
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }
 D=$(cd "$(dirname "$0")" && pwd)
-apt-get install -y intel-media-va-driver vainfo >/dev/null
-U=${SUDO_USER:-}; [[ -n $U ]] && sudo -u "$U" DISPLAY="${DISPLAY:-:0}" vainfo 2>&1 | grep -E "Driver version|VAProfileH264Main|VAProfileHEVCMain |VAProfileVP9Profile0" | head -4
+apt-get install -y intel-media-va-driver vainfo
+# DRM display: works without X access, can't hang waiting for a display
+timeout 15 vainfo --display drm 2>&1 | grep -E "Driver version|VAProfileH264Main|VAProfileHEVCMain |VAProfileVP9Profile0" | sort -u | head -4 || true
 install -m755 "$D/backup/backup-x280" /usr/local/sbin/backup-x280
 echo -e "\nPhase 12 done. Restart Firefox; check about:support -> Media -> Hardware video decoding."
