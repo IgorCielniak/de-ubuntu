@@ -14,7 +14,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 # check the CA before changing anything
 fp=$(openssl x509 -in "$C" -noout -fingerprint -sha256 | cut -d= -f2)
 [[ $fp == 89:D0:E3:F6:62:E6:DE:A8:7A:85:1E:E9:AE:7B:09:3B:40:77:A4:9A:3D:68:A1:FA:10:C4:8E:E0:D7:FE:84:D5 ]] || { echo "unexpected CA fingerprint $fp"; exit 1; }
-openssl x509 -in "$C" -noout -text | grep -q "DNS:home.arpa" || { echo "CA has no home.arpa name constraint"; exit 1; }
+grep "DNS:home.arpa" <<<"$(openssl x509 -in "$C" -noout -text)" >/dev/null || { echo "CA has no home.arpa name constraint"; exit 1; }
 
 # Google's signing key: the file must hold exactly one primary key, Google's
 curl -fsSL -o "$T/key.pub" https://dl.google.com/linux/linux_signing_key.pub
@@ -50,7 +50,8 @@ apt-get install -y google-chrome-stable libnss3-tools
 
 # Chrome registers itself as x-www-browser with priority 200: keep Firefox
 for a in x-www-browser gnome-www-browser; do
-  update-alternatives --list "$a" 2>/dev/null | grep -qx /usr/bin/firefox && update-alternatives --set "$a" /usr/bin/firefox
+  alts=$(update-alternatives --list "$a" 2>/dev/null || true)
+  grep -x /usr/bin/firefox <<<"$alts" >/dev/null && update-alternatives --set "$a" /usr/bin/firefox
 done
 
 # check what the package left: Google's key in its keyring, exactly one Google source
