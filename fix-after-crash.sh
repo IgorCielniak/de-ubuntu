@@ -15,13 +15,11 @@ GFP=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 curl -fsSL -o "$T/key.pub" https://dl.google.com/linux/linux_signing_key.pub
 mkdir -m700 "$T/gnupg"
-if GNUPGHOME="$T/gnupg" gpg --batch --show-keys --with-colons "$T/key.pub" 2>/dev/null | awk -F: '$1=="fpr"{print $10}' | grep -qx "$GFP"; then
-  GNUPGHOME="$T/gnupg" gpg --batch --yes --dearmor -o "$T/google-chrome.gpg" "$T/key.pub"
-  install -m644 "$T/google-chrome.gpg" /etc/apt/keyrings/google-chrome.gpg
-  echo "key restored ($(stat -c %s /etc/apt/keyrings/google-chrome.gpg) bytes)"
-else
-  echo "!! Google key fingerprint not found, not installing"; exit 1
-fi
+prim=$(GNUPGHOME="$T/gnupg" gpg --batch --show-keys --with-colons "$T/key.pub" | awk -F: '$1=="pub"{p=1;next} p&&$1=="fpr"{print $10;p=0}')
+[[ $prim == "$GFP" ]] || { echo "!! unexpected key(s) in Google's key file: ${prim:-none}"; exit 1; }
+GNUPGHOME="$T/gnupg" gpg --batch --yes --dearmor -o "$T/google-chrome.gpg" "$T/key.pub"
+install -m644 "$T/google-chrome.gpg" /etc/apt/keyrings/google-chrome.gpg
+echo "key restored ($(stat -c %s /etc/apt/keyrings/google-chrome.gpg) bytes)"
 
 echo "== apt package lists: remove the empty ones, download again"
 find /var/lib/apt/lists -maxdepth 1 -type f -size 0 ! -name lock -print -delete
@@ -35,7 +33,7 @@ done
 netplan get >/dev/null && echo "netplan: all files valid"
 
 echo "== journal and random seed"
-journalctl --verify -q 2>&1 | grep -c FAIL | sed 's/^/journal files failing verification: /' || true
+echo "journal files failing verification: $(journalctl --verify -q 2>&1 | grep -c FAIL || true)"
 systemctl restart systemd-random-seed 2>/dev/null || true
 
 echo -e "\nDone. Then: sudo bash ~/de-ubuntu/13-home-ca.sh  (trust the home.arpa CA)"
