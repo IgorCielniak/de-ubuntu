@@ -50,27 +50,30 @@ if [[ $cmd == run && $now == no && $BACKUP_ON_METERED != yes ]] && metered; then
     echo "skipped: metered connection"; exit 0
 fi
 
-# ---- tunnel: LAN first (5 s), then the public port; "up" means the forwarded port answers
-TUN=""; VIA=""
+# ---- tunnel: LAN first (5 s), then the public port; "up" means the forwarded port answers.
+# It runs in a loop: if the connection drops mid-backup (network stall, Wi-Fi change), it reconnects
+# by itself while restic retries its requests, so a short outage only costs time.
 port_open() { (exec 3<>/dev/tcp/127.0.0.1/$LPORT) 2>/dev/null; }
 port_open && fail "port $LPORT already in use on this laptop"
 setstate running "connecting"
-for ep in "$SERVER_LAN 22 5 home-LAN" "$SERVER_PUB $PORT_PUB 40 internet"; do
-    read -r host port timeout name <<<"$ep"
-    ssh -i $CONF/ssh_key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$CONF/known_hosts \
-        -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
-        -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=$timeout \
-        -N -L 127.0.0.1:$LPORT:$TARGET -p "$port" "$USER_TUNNEL@$host" 2>$STATE/ssh.err &
-    TUN=$!
-    for _ in $(seq $((timeout + 10))); do
-        port_open && { VIA=$name; break 2; }
-        kill -0 $TUN 2>/dev/null || break
-        sleep 1
+tunnel_once() {  # one connection attempt per endpoint; returns when the connection ends
+    local host port timeout name
+    for ep in "$SERVER_LAN 22 5 home-LAN" "$SERVER_PUB $PORT_PUB 40 internet"; do
+        read -r host port timeout name <<<"$ep"
+        echo "$name" > $STATE/via
+        ssh -i $CONF/ssh_key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$CONF/known_hosts \
+            -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=$timeout \
+            -N -L 127.0.0.1:$LPORT:$TARGET -p "$port" "$USER_TUNNEL@$host" 2>>$STATE/ssh.err
     done
-    kill $TUN 2>/dev/null; wait $TUN 2>/dev/null; TUN=""
-done
-[[ -n $TUN ]] || fail "server not reachable ($(tail -1 $STATE/ssh.err 2>/dev/null))"
-trap 'kill $TUN 2>/dev/null' EXIT
+}
+: > $STATE/ssh.err
+( while true; do tunnel_once; sleep 5; done ) &
+LOOP=$!
+trap 'kill $LOOP 2>/dev/null; pkill -P $LOOP 2>/dev/null; pkill -f "ssh -i $CONF/ssh_key" 2>/dev/null' EXIT
+for _ in $(seq 120); do port_open && break; sleep 1; done
+port_open || fail "server not reachable ($(tail -1 $STATE/ssh.err 2>/dev/null))"
+VIA=$(cat $STATE/via 2>/dev/null)
 echo "connected via $VIA"
 
 export RESTIC_REPOSITORY="rest:http://127.0.0.1:$LPORT/x280/"
