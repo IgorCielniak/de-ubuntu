@@ -1,0 +1,20 @@
+#!/bin/bash
+# daily: this Proxmox host + the backup container configuration -> restic repo "server0" (CT 100, LAN)
+set -euo pipefail
+export RESTIC_REPOSITORY=rest:http://192.168.1.205:8000/server0/ RESTIC_REST_USERNAME=server0
+export RESTIC_REST_PASSWORD="$(cat /etc/restic-host/http.pass)" RESTIC_PASSWORD_FILE=/etc/restic-host/repo.pass
+export RESTIC_CACHE_DIR=/var/cache/restic
+mkdir -p /var/backups/pve
+sqlite3 /var/lib/pve-cluster/config.db ".backup /var/backups/pve/config.db"   # consistent copy of /etc/pve
+restic backup /etc /root /usr/local /var/backups/pve /var/lib/pve-cluster --exclude /var/lib/pve-cluster/config.db \
+    --exclude /var/lib/pve-cluster/config.db-wal --exclude /root/.cache --host server0 --tag auto --quiet
+pct exec 100 -- tar -C / -czf - etc usr/local var/lib/backup-alert 2>/dev/null | \
+    restic backup --stdin --stdin-filename ct100-config.tar.gz --host server0 --tag ct100 --quiet
+# Forgejo: repos, database, issues, releases (uncompressed tar dedupes well)
+pct exec 101 -- su git -s /bin/sh -c "cd /var/lib/forgejo && /usr/local/bin/forgejo dump -c /etc/forgejo/app.ini --type tar --skip-log --file - 2>/dev/null" | \
+    restic backup --stdin --stdin-filename forgejo-dump.tar --host server0 --tag forgejo --quiet
+# Vaultwarden: consistent copy of its database, then the whole data folder (keys, attachments)
+pct exec 103 -- sqlite3 /var/lib/vaultwarden/db.sqlite3 ".backup /var/lib/vaultwarden/db-backup.sqlite3"
+pct exec 103 -- tar -C /var/lib/vaultwarden -cf - --exclude ./db.sqlite3 --exclude ./db.sqlite3-wal --exclude ./db.sqlite3-shm . | \
+    restic backup --stdin --stdin-filename vaultwarden.tar --host server0 --tag vault --quiet
+echo "backup ok"
