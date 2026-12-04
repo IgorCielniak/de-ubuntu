@@ -1,0 +1,12 @@
+[Unit]
+Description=Copy restic repositories to server1
+OnFailure=notify-failure@%n.service
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+User=restic-rest-server
+Group=restic-rest-server
+ExecStart=/usr/local/sbin/backup-copy
+Nice=10
+IOSchedulingClass=idle

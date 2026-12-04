@@ -1,0 +1,8 @@
+[Unit]
+Description=Nightly copy of the backups to server1
+[Timer]
+OnCalendar=*-*-* 04:00
+Persistent=true
+RandomizedDelaySec=15min
+[Install]
+WantedBy=timers.target

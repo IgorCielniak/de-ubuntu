@@ -1,0 +1,20 @@
+#!/bin/bash
+# nightly (CT 100 on server0): copy new snapshots of every repository to the copy server
+# (server1, CT 110, append-only). Same repository passwords there; separate HTTP logins in /etc/backup/copy.
+set -uo pipefail
+TARGET=http://192.168.1.210:8000
+rc=0
+for pf in /etc/backup/*.pass; do
+    r=$(basename "$pf" .pass); hp=/etc/backup/copy/$r.http
+    [ -s "$hp" ] || { echo "$r: no copy login, skipped"; continue; }
+    export RESTIC_REPOSITORY=rest:$TARGET/$r/ RESTIC_REST_USERNAME=$r RESTIC_REST_PASSWORD="$(cat "$hp")"
+    export RESTIC_PASSWORD_FILE=$pf RESTIC_CACHE_DIR=/var/cache/backup-maint
+    if ! restic cat config >/dev/null 2>&1; then
+        restic init --repository-version 2 --copy-chunker-params --from-repo "/srv/restic/$r" \
+            --from-password-file "$pf" -q && echo "$r: copy repository created"
+    fi
+    echo "== $r"
+    restic copy --from-repo "/srv/restic/$r" --from-password-file "$pf" -q || rc=1
+    echo "   snapshots on server1: $(restic snapshots --json -q 2>/dev/null | grep -o '"short_id"' | wc -l)"
+done
+exit $rc
