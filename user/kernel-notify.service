@@ -1,0 +1,7 @@
+[Unit]
+Description=Notify about new mainline kernels (security fixes)
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mainline notify --exclude-rc

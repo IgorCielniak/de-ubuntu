@@ -1,0 +1,9 @@
+#!/bin/sh
+# bluetooth-toggle — F10: Bluetooth radio on/off, with a dunst popup
+rfkill toggle bluetooth
+sleep 0.3
+if rfkill list bluetooth | grep -q "Soft blocked: yes"; then
+    notify-send -a bluetooth -i bluetooth-disabled -h string:x-dunst-stack-tag:bt "Bluetooth off"
+else
+    notify-send -a bluetooth -i bluetooth-active -h string:x-dunst-stack-tag:bt "Bluetooth on"
+fi

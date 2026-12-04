@@ -1,0 +1,4 @@
+secrets/
+user/ntfy-topic.txt
+*.pass
+*_key

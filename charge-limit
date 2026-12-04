@@ -1,0 +1,27 @@
+#!/bin/sh
+# charge-limit — battery charge limit (TLP): normal = 75-80 % from /etc/tlp.conf, full = to 100 %
+#   charge-limit [get]        print "normal" or "full"
+#   charge-limit full|normal|toggle
+# "full" lasts until the charger is unplugged (udev rule 99-charge-limit.rules) or the next boot.
+BAT=/sys/class/power_supply/BAT0
+
+get() { [ "$(cat $BAT/charge_control_end_threshold 2>/dev/null)" -ge 100 ] 2>/dev/null && echo full || echo normal; }
+
+cmd=${1:-get}
+[ "$cmd" = toggle ] && { [ "$(get)" = full ] && cmd=normal || cmd=full; }
+case $cmd in
+    get) get; exit 0 ;;
+    full|normal) ;;
+    *) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
+esac
+
+[ "$cmd" = "$(get)" ] && { get; exit 0; }   # already there (e.g. unplug while normal)
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo -n "$(readlink -f "$0")" "$cmd"   # NOPASSWD rule in /etc/sudoers.d/charge-limit
+fi
+if [ "$cmd" = full ]; then
+    tlp fullcharge >/dev/null 2>&1   # 96/100: starts charging right away
+else
+    tlp setcharge >/dev/null 2>&1    # back to the tlp.conf thresholds
+fi
+get

@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly check for a new mainline kernel (install with: sudo kernel-update)
+[Timer]
+OnCalendar=Mon 10:00
+OnBootSec=20min
+Persistent=true
+RandomizedDelaySec=30min
+[Install]
+WantedBy=timers.target

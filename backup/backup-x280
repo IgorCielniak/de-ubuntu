@@ -1,0 +1,96 @@
+#!/bin/bash
+# backup-x280 run [--now] | test | status — whole-system restic backup to the home server
+#   run         automatic run (timer): skipped on metered connections (LTE, phone hotspot)
+#   run --now   manual run (bar click): runs on any connection
+#   test        connect and open the repository, back up nothing
+# Reaches the append-only rest-server through an SSH tunnel (the key may only forward to it):
+# over the LAN when at home (recognised by the server's pinned SSH host key), else the public port.
+set -uo pipefail
+CONF=/etc/restic
+STATE=/var/lib/backup-x280          # status for the bar, world-readable, no secrets
+LPORT=18000
+
+status() {
+    local st=never last=0 msg=""; [[ -r $STATE/status ]] && . $STATE/status
+    echo "state: ${st}  last success: $([[ $last -gt 0 ]] && date -d @"$last" '+%F %R' || echo never)"
+    [[ -n $msg ]] && echo "message: $msg"
+    return 0
+}
+
+cmd=${1:-run}; now=no; [[ ${2:-} == --now ]] && now=yes
+case $cmd in
+    status) status; exit 0 ;;
+    run|test) ;;
+    *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac
+[[ $EUID -eq 0 ]] || { echo "run as root"; exit 1; }
+. $CONF/backup.conf                 # SERVER_LAN SERVER_PUB PORT_PUB TARGET USER_TUNNEL BACKUP_ON_METERED
+BACKUP_ON_METERED=${BACKUP_ON_METERED:-no}
+
+mkdir -p $STATE; chmod 755 $STATE
+last=0; [[ -r $STATE/status ]] && . $STATE/status
+setstate() { [[ $cmd == test ]] && return; printf 'st=%s\nlast=%s\nmsg=%q\nsince=%s\n' "$1" "$last" "${2:-}" "$(date +%s)" > $STATE/status.new; mv $STATE/status.new $STATE/status; }
+notify() {  # tell the logged-in user (failures only)
+    local u uid; u=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$3!="root"{print $3; exit}'); [[ -z $u ]] && return
+    uid=$(id -u "$u")
+    runuser -u "$u" -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+        notify-send -u critical -a backup -i dialog-error "Backup failed" "$1" 2>/dev/null || true
+}
+fail() { setstate failed "$1"; echo "FAILED: $1" >&2; [[ $cmd == run ]] && notify "$1"; exit 1; }
+
+# metered = NetworkManager says so (phone hotspot marked metered, LTE profile) or a mobile-broadband route
+metered() {
+    local dev; dev=$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+    [[ -z $dev ]] && return 1
+    [[ $dev == ww* ]] && return 0
+    [[ $(nmcli -g GENERAL.METERED device show "$dev" 2>/dev/null) == yes* ]]
+}
+if [[ $cmd == run && $now == no && $BACKUP_ON_METERED != yes ]] && metered; then
+    setstate skipped "metered connection (LTE / phone hotspot); click the bar item to back up anyway"
+    echo "skipped: metered connection"; exit 0
+fi
+
+# ---- tunnel: LAN first (5 s), then the public port; "up" means the forwarded port answers
+TUN=""; VIA=""
+port_open() { (exec 3<>/dev/tcp/127.0.0.1/$LPORT) 2>/dev/null; }
+port_open && fail "port $LPORT already in use on this laptop"
+setstate running "connecting"
+for ep in "$SERVER_LAN 22 5 home-LAN" "$SERVER_PUB $PORT_PUB 40 internet"; do
+    read -r host port timeout name <<<"$ep"
+    ssh -i $CONF/ssh_key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$CONF/known_hosts \
+        -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4 \
+        -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=$timeout \
+        -N -L 127.0.0.1:$LPORT:$TARGET -p "$port" "$USER_TUNNEL@$host" 2>$STATE/ssh.err &
+    TUN=$!
+    for _ in $(seq $((timeout + 10))); do
+        port_open && { VIA=$name; break 2; }
+        kill -0 $TUN 2>/dev/null || break
+        sleep 1
+    done
+    kill $TUN 2>/dev/null; wait $TUN 2>/dev/null; TUN=""
+done
+[[ -n $TUN ]] || fail "server not reachable ($(tail -1 $STATE/ssh.err 2>/dev/null))"
+trap 'kill $TUN 2>/dev/null' EXIT
+echo "connected via $VIA"
+
+export RESTIC_REPOSITORY="rest:http://127.0.0.1:$LPORT/x280/"
+export RESTIC_REST_USERNAME=x280 RESTIC_REST_PASSWORD="$(cat $CONF/http.pass)"
+export RESTIC_PASSWORD_FILE=$CONF/repo.pass RESTIC_CACHE_DIR=/var/cache/restic
+
+if [[ $cmd == test ]]; then
+    restic cat config >/dev/null 2>$STATE/restic.err || fail "repository: $(tail -1 $STATE/restic.err)"
+    echo "repository OK ($(restic snapshots --json 2>/dev/null | grep -o '"short_id"' | wc -l) snapshots)"
+    exit 0
+fi
+
+setstate running "backing up (via $VIA)"
+restic backup / /boot/efi --one-file-system --exclude-caches --exclude-file $CONF/excludes \
+    --host x280 --tag "$([[ $now == yes ]] && echo manual || echo auto)" --compression auto --no-scan --json \
+    2>$STATE/restic.err | grep '"message_type":"summary"' > $STATE/last-summary.json
+rc=${PIPESTATUS[0]}
+# 3 = some files could not be read (the snapshot is still valid)
+if [[ $rc -eq 0 || $rc -eq 3 ]]; then
+    last=$(date +%s); setstate ok "$([[ $rc -eq 3 ]] && echo 'some files could not be read' || true)"
+    echo "backup ok"; exit 0
+fi
+fail "restic exit $rc: $(grep -v '^$' $STATE/restic.err | tail -1)"

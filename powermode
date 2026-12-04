@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# powermode — switch power modes: eco | saving | balanced | performance | turbo
+#   eco          CPU max 40%, slowest clocks (EPP power), no turbo, 9/15 W limit (thermald paused,
+#                it would reset it), GPU max 450 MHz, Wi-Fi power save, Bluetooth off when nothing
+#                is connected, screen dimmed to 30% (restored after)
+#   saving       CPU max 60%, no turbo, leaning to power saving (EPP balance_power)
+#   balanced     default at boot
+#   performance  performance governor
+#   turbo        performance + 25/44 W limit (firmware: 15/29 W), fan full speed, thermald paused
+#
+# Usage:
+#   powermode                 show status
+#   powermode get             print the mode name (for the bar)
+#   powermode eco|saving|balanced|performance|turbo
+#   powermode next|prev       one step up/down; past turbo or below eco goes back to balanced
+#   powermode list            list modes
+
+set -euo pipefail
+
+CPU=/sys/devices/system/cpu
+PSTATE=$CPU/intel_pstate
+PLATFORM=/sys/firmware/acpi/platform_profile
+RAPL=/sys/class/powercap/intel-rapl-mmio:0      # the limits the firmware enforces (MSR ones are not)
+FAN=/proc/acpi/ibm/fan                           # writable with thinkpad_acpi fan_control=1
+BL=/sys/class/backlight/intel_backlight
+STATE=/run/powermode                             # tmpfs: boot-time burst limit + what eco/turbo changed
+MODES=(eco saving balanced performance turbo)
+
+read_f() { cat "$1" 2>/dev/null || echo "?"; }
+write_all() {  # write_all <value> <file...>
+    local val=$1; shift
+    for f in "$@"; do [[ -w $f ]] && echo "$val" > "$f" 2>/dev/null || true; done
+}
+gpu_dir() { for d in /sys/class/drm/card*; do [[ -e $d/gt_max_freq_mhz ]] && { echo "$d"; return; }; done; }
+wifi_if() { for n in /sys/class/net/*; do [[ -d $n/wireless ]] && { basename "$n"; return; }; done; }
+pl_w() { local v; v=$(read_f "$RAPL/constraint_$1_power_limit_uw"); [[ $v == "?" ]] && echo "?" || echo $((v / 1000000)); }
+
+current() {
+    # Exact match only, so the bar never shows a mode that isn't really applied.
+    local gov epp turbo maxp
+    gov=$(read_f $CPU/cpu0/cpufreq/scaling_governor)
+    epp=$(read_f $CPU/cpu0/cpufreq/energy_performance_preference)
+    turbo=$(read_f $PSTATE/no_turbo)
+    maxp=$(read_f $PSTATE/max_perf_pct)
+    if   [[ $gov == performance && $turbo == 0 && $(pl_w 0) == 25 ]]; then echo turbo
+    elif [[ $gov == performance && $turbo == 0 ]]; then echo performance
+    elif [[ $gov == powersave && $epp == balance_performance && $turbo == 0 && $maxp == 100 ]]; then echo balanced
+    elif [[ $gov == powersave && $epp == balance_power && $turbo == 1 && $maxp == 60 ]]; then echo saving
+    elif [[ $gov == powersave && $epp == power && $turbo == 1 && $maxp == 40 ]]; then echo eco
+    else echo custom
+    fi
+}
+
+status() {
+    local g; g=$(gpu_dir)
+    echo "Mode:      $(current)"
+    echo "Governor:  $(read_f $CPU/cpu0/cpufreq/scaling_governor)"
+    echo "EPP:       $(read_f $CPU/cpu0/cpufreq/energy_performance_preference)"
+    echo "Turbo:     $([[ $(read_f $PSTATE/no_turbo) == 1 ]] && echo off || echo on)"
+    echo "Max perf:  $(read_f $PSTATE/max_perf_pct)%"
+    [[ -e $RAPL ]] && echo "Power cap: $(pl_w 0) W sustained / $(pl_w 1) W burst"
+    [[ -n $g ]] && echo "GPU max:   $(read_f "$g/gt_max_freq_mhz") MHz"
+    # "disengaged" is how thinkpad_acpi reports full-speed
+    [[ -e $FAN ]] && echo "Fan:       $(awk '/^level:/{print $2}' $FAN), $(awk '/^speed:/{print $2}' $FAN) rpm$([[ $(read_f /sys/module/thinkpad_acpi/parameters/fan_control) == Y ]] || echo ' (no control: thinkpad_acpi fan_control=1 missing)')"
+    echo "thermald:  $(systemctl is-active thermald 2>/dev/null || true)"
+    [[ -e $PLATFORM ]] && echo "Platform:  $(read_f $PLATFORM)"
+    local ps
+    for ps in /sys/class/power_supply/AC*/online; do
+        [[ -e $ps ]] && echo "AC:        $([[ $(cat "$ps") == 1 ]] && echo plugged in || echo on battery)"
+    done
+    return 0
+}
+
+save_defaults() {  # firmware values, before anything changes them
+    # Sustained limit: the firmware's rated maximum. A snapshot is no good: at boot the firmware
+    # briefly runs 29/29 W and only later drops to 15 W, and powermode.service runs in that window.
+    # Burst limit: snapshot once per boot (it is 29 W from the start).
+    mkdir -p "$STATE"
+    if [[ ! -e $STATE/defaults-v2 ]]; then
+        echo "PL2=$(read_f "$RAPL/constraint_1_power_limit_uw")" > "$STATE/defaults-v2"
+    fi
+    local g pl1; g=$(gpu_dir)
+    pl1=$(read_f "$RAPL/constraint_0_max_power_uw")
+    [[ $pl1 =~ ^[1-9][0-9]*$ ]] || pl1=15000000
+    echo "PL1=$pl1"
+    cat "$STATE/defaults-v2"
+    [[ -z $g ]] || echo "GPUMAX=$(read_f "$g/gt_RP0_freq_mhz")"
+}
+
+set_limits() {  # set_limits <pl1 uW> <pl2 uW> <gpu max MHz>
+    local g; g=$(gpu_dir)
+    write_all "$1" "$RAPL/constraint_0_power_limit_uw"
+    write_all "$2" "$RAPL/constraint_1_power_limit_uw"
+    if [[ -n $g && $3 != "?" ]]; then
+        # order matters: max can't go below boost, boost can't go above max
+        if (( $3 < $(read_f "$g/gt_max_freq_mhz") )); then
+            write_all "$3" "$g/gt_boost_freq_mhz"; write_all "$3" "$g/gt_max_freq_mhz"
+        else
+            write_all "$3" "$g/gt_max_freq_mhz"; write_all "$3" "$g/gt_boost_freq_mhz"
+        fi
+    fi
+}
+
+leave_eco() {
+    local w; w=$(wifi_if)
+    [[ -n $w ]] && iw dev "$w" set power_save off 2>/dev/null || true
+    if [[ -e $STATE/eco-bt ]]; then rfkill unblock bluetooth 2>/dev/null || true; rm -f "$STATE/eco-bt"; fi
+    if [[ -e $STATE/eco-brightness ]]; then
+        # give back the old brightness only if nobody changed it meanwhile
+        [[ $(read_f $BL/brightness) == $(sed -n 2p "$STATE/eco-brightness") ]] && \
+            write_all "$(sed -n 1p "$STATE/eco-brightness")" $BL/brightness
+        rm -f "$STATE/eco-brightness"
+    fi
+}
+
+pause_thermald() {  # thermald rewrites the power limit to the firmware's 15 W within seconds
+    if systemctl is-active -q thermald 2>/dev/null; then
+        systemctl stop thermald && touch "$STATE/thermald-paused"
+    fi
+}
+resume_thermald() {
+    if [[ -e $STATE/thermald-paused ]]; then systemctl start thermald 2>/dev/null || true; rm -f "$STATE/thermald-paused"; fi
+}
+
+leave_turbo() {
+    [[ -w $FAN ]] && echo "level auto" > $FAN 2>/dev/null || true
+}
+
+enter_eco() {
+    local w cur max low; w=$(wifi_if)
+    [[ -n $w ]] && iw dev "$w" set power_save on 2>/dev/null || true
+    if ! rfkill list bluetooth 2>/dev/null | grep -q "Soft blocked: yes"; then
+        if [[ -z $(bluetoothctl devices Connected 2>/dev/null) ]]; then
+            rfkill block bluetooth 2>/dev/null && touch "$STATE/eco-bt"
+        fi
+    fi
+    cur=$(read_f $BL/brightness); max=$(read_f $BL/max_brightness)
+    if [[ $cur != "?" && $max != "?" ]]; then
+        low=$((max * 30 / 100))
+        if (( cur > low )); then
+            write_all "$low" $BL/brightness
+            printf '%s\n%s\n' "$cur" "$low" > "$STATE/eco-brightness"
+        fi
+    fi
+}
+
+enter_turbo() {
+    [[ -w $FAN ]] && echo "level full-speed" > $FAN 2>/dev/null || true
+}
+
+apply() {
+    local mode=$1 gov epp no_turbo max_pct platform prev
+    case $mode in
+        eco)         gov=powersave;   epp=power;               no_turbo=1; max_pct=40;  platform=low-power ;;
+        saving)      gov=powersave;   epp=balance_power;       no_turbo=1; max_pct=60;  platform=low-power ;;
+        balanced)    gov=powersave;   epp=balance_performance; no_turbo=0; max_pct=100; platform=balanced ;;
+        performance) gov=performance; epp=performance;         no_turbo=0; max_pct=100; platform=performance ;;
+        turbo)       gov=performance; epp=performance;         no_turbo=0; max_pct=100; platform=performance ;;
+        *) echo "Unknown mode: $mode (use: ${MODES[*]})" >&2; exit 1 ;;
+    esac
+    local PL1 PL2 GPUMAX
+    eval "$(save_defaults)"
+    prev=$(current)
+
+    # undo what the special modes changed, then apply the new mode
+    [[ $prev == eco   && $mode != eco   ]] && leave_eco
+    [[ $prev == turbo && $mode != turbo ]] && leave_turbo
+    [[ $mode != turbo ]] && leave_turbo   # fan back to auto even from "custom"
+    if [[ $mode == eco || $mode == turbo ]]; then pause_thermald; else resume_thermald; fi
+
+    # Governor first: with the performance governor, intel_pstate locks EPP to "performance".
+    write_all "$gov" $CPU/cpu*/cpufreq/scaling_governor
+    [[ $gov == powersave ]] && write_all "$epp" $CPU/cpu*/cpufreq/energy_performance_preference
+    write_all "$no_turbo" $PSTATE/no_turbo
+    write_all "$max_pct"  $PSTATE/max_perf_pct
+    case $mode in
+        eco)   set_limits 9000000 15000000 450; enter_eco ;;
+        turbo) enter_turbo; set_limits 25000000 44000000 "${GPUMAX:-?}" ;;
+        *)     set_limits "$PL1" "$PL2" "${GPUMAX:-?}" ;;
+    esac
+    if [[ -w $PLATFORM ]] && grep -qw "$platform" ${PLATFORM}_choices 2>/dev/null; then
+        echo "$platform" > "$PLATFORM"
+    fi
+
+    echo "Switched to: $(current)"
+    command -v notify-send >/dev/null && [[ -n ${SUDO_USER:-} ]] && \
+        sudo -u "$SUDO_USER" DISPLAY="${DISPLAY:-:0}" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u "$SUDO_USER")/bus" \
+            notify-send -a powermode "Power mode" "$mode" 2>/dev/null || true
+}
+
+step() {  # step 1|-1: next/previous mode; past either end, or from "custom", back to balanced
+    local cur i j; cur=$(current)
+    for i in "${!MODES[@]}"; do
+        if [[ ${MODES[$i]} == "$cur" ]]; then
+            j=$((i + $1))
+            (( j >= 0 && j < ${#MODES[@]} )) && { echo "${MODES[$j]}"; return; }
+        fi
+    done
+    echo balanced
+}
+
+cmd=${1:-status}
+case $cmd in
+    status|"") status ;;
+    get) current ;;
+    list) printf '%s\n' "${MODES[@]}" ;;
+    -h|--help|help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+    next|prev|eco|saving|balanced|performance|turbo)
+        [[ $cmd == next ]] && cmd=$(step 1)
+        [[ $cmd == prev ]] && cmd=$(step -1)
+        if [[ $EUID -ne 0 ]]; then
+            self=$(readlink -f "$0")
+            if [[ -t 0 ]]; then
+                exec sudo "$self" "$cmd"
+            elif sudo -n "$self" "$cmd"; then
+                exit 0  # NOPASSWD rule for this script
+            elif command -v pkexec >/dev/null; then
+                # No terminal (e.g. clicked from a bar): graphical prompt via polkit agent.
+                pkexec "$self" "$cmd" && exit 0
+            fi
+            notify-send -u critical "Power mode" \
+                "Can't get root. Add a NOPASSWD sudoers rule for $self or run a polkit agent." 2>/dev/null
+            exit 1
+        fi
+        apply "$cmd" ;;
+    *) echo "Unknown command: $cmd" >&2; sed -n '11,16p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
+esac

@@ -1,0 +1,20 @@
+#!/bin/sh
+# volume up|down|mute|micmute — volume keys via PipeWire (wpctl), with a dunst popup
+case $1 in
+    up)      wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+ ;;
+    down)    wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
+    mute)    wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle ;;
+    micmute) wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
+    *) echo "usage: volume up|down|mute|micmute" >&2; exit 1 ;;
+esac
+if [ "$1" = micmute ]; then
+    wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED && msg="Microphone off" icon=microphone-sensitivity-muted || { msg="Microphone on"; icon=microphone-sensitivity-high; }
+    notify-send -a volume -i "$icon" -h string:x-dunst-stack-tag:mic "$msg"
+    exit 0
+fi
+v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@)                       # "Volume: 0.45 [MUTED]"
+pct=$(echo "$v" | awk '{printf "%d", $2 * 100 + 0.5}')
+case $v in
+    *MUTED*) notify-send -a volume -i audio-volume-muted -h string:x-dunst-stack-tag:volume "Muted" ;;
+    *) notify-send -a volume -i audio-volume-high -h string:x-dunst-stack-tag:volume -h "int:value:$pct" "Volume $pct%" ;;
+esac

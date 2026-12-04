@@ -1,0 +1,5 @@
+[Unit]
+Description=Night light: follow the schedule
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/nightlight auto

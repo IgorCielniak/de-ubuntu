@@ -1,0 +1,139 @@
+#!/usr/bin/python3
+"""keyring-tpm: unlock the GNOME login keyring with a random password sealed in the TPM.
+
+  keyring-tpm setup    once: give the keyring a new random password, seal it in the TPM
+                       (systemd-creds --user), print the recovery key
+  keyring-tpm unlock   at login (from ~/.xprofile): unseal and unlock; silent no-op if already unlocked
+  keyring-tpm reseal   after a TPM reset (BIOS update/clear): seal the recovery key again
+  keyring-tpm status
+
+The TPM never holds your login password: the keyring password is a separate random key.
+If unsealing ever fails, apps ask for the keyring password as before: type the recovery key.
+"""
+import getpass, os, secrets, subprocess, sys
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+CRED = os.environ.get("KEYRING_TPM_CRED") or os.path.expanduser("~/.local/share/keyring-tpm/login.cred")
+NAME = "keyring-login"
+BUS, PATH = "org.freedesktop.secrets", "/org/freedesktop/secrets"
+COLL = os.environ.get("KEYRING_TPM_COLLECTION") or PATH + "/collection/login"  # override: tests only
+INTERNAL = "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface"
+
+
+def bus():
+    return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+
+def call(b, path, iface, method, args, ret=None):
+    return b.call_sync(BUS, path, iface, method, args, GLib.VariantType(ret) if ret else None,
+                       Gio.DBusCallFlags.NONE, 20000, None)
+
+
+def session(b):
+    return call(b, PATH, "org.freedesktop.Secret.Service", "OpenSession",
+                GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))), "(vo)").unpack()[1]
+
+
+def secret(sess, value: bytes):
+    return (sess, b"", value, "text/plain")
+
+
+def locked(b):
+    v = call(b, COLL, "org.freedesktop.DBus.Properties", "Get",
+             GLib.Variant("(ss)", ("org.freedesktop.Secret.Collection", "Locked")), "(v)")
+    return v.unpack()[0]
+
+
+def unlock_with(b, key: bytes):
+    s = session(b)
+    call(b, PATH, INTERNAL, "UnlockWithMasterPassword",
+         GLib.Variant("(o(oayays))", (COLL, secret(s, key))))
+
+
+def seal(key: bytes):
+    os.makedirs(os.path.dirname(CRED), mode=0o700, exist_ok=True)
+    tmp = CRED + ".new"
+    subprocess.run(["systemd-creds", "--user", "encrypt", f"--name={NAME}", "-", tmp],
+                   input=key, check=True, stdout=subprocess.DEVNULL)
+    os.chmod(tmp, 0o600)
+    if unseal(tmp) != key:
+        raise SystemExit("sealed credential does not decrypt back to the key; nothing changed")
+    os.replace(tmp, CRED)
+
+
+def unseal(path=None) -> bytes:
+    return subprocess.run(["systemd-creds", "--user", "decrypt", f"--name={NAME}", path or CRED, "-"],
+                          check=True, capture_output=True).stdout
+
+
+def lock(b):
+    call(b, PATH, "org.freedesktop.Secret.Service", "Lock", GLib.Variant("(ao)", ([COLL],)))
+
+
+def cmd_unlock():
+    if not os.path.exists(CRED):
+        return 0
+    b = bus()
+    if not locked(b):
+        return 0
+    try:
+        unlock_with(b, unseal())
+    except Exception as e:  # never block the login; apps will prompt instead
+        print(f"keyring-tpm: {e}", file=sys.stderr)
+        return 1
+    return 0 if not locked(b) else 1
+
+
+def verify_cycle(b, key):
+    lock(b)
+    unlock_with(b, unseal())
+    if locked(b):
+        raise SystemExit("unlock through the TPM did not work")
+
+
+def cmd_setup():
+    b = bus()
+    if os.path.exists(CRED):
+        raise SystemExit(f"already set up ({CRED}); use 'reseal' or delete it first")
+    current = getpass.getpass("Current keyring password (your login password): ").encode()
+    key = secrets.token_urlsafe(24).encode()
+    seal(key)  # sealed and verified before the keyring is touched
+    s = session(b)
+    try:
+        call(b, PATH, INTERNAL, "ChangeWithMasterPassword",
+             GLib.Variant("(o(oayays)(oayays))", (COLL, secret(s, current), secret(s, key))))
+    except GLib.Error as e:
+        os.remove(CRED)
+        raise SystemExit(f"keyring refused the password change (wrong password?): {e.message}")
+    # the keyring password is now the key: show it before anything else can fail
+    print("\nRECOVERY KEY (store it in a password manager / on paper, it is shown only now):\n")
+    print("    " + key.decode() + "\n")
+    print("If the TPM is ever cleared, apps will ask for the keyring password: type this key,")
+    print("then run 'keyring-tpm reseal' once.")
+    verify_cycle(b, key)
+    print("\nDone: the login keyring now unlocks through the TPM.")
+
+
+def cmd_reseal():
+    b = bus()
+    key = getpass.getpass("Recovery key: ").strip().encode()
+    unlock_with(b, key)  # proves the key is right
+    if locked(b):
+        raise SystemExit("that key does not unlock the login keyring")
+    seal(key)
+    verify_cycle(b, key)
+    print("Resealed in the TPM.")
+
+
+def cmd_status():
+    b = bus()
+    print(f"credential: {'present' if os.path.exists(CRED) else 'missing'} ({CRED})")
+    print(f"login keyring: {'locked' if locked(b) else 'unlocked'}")
+
+
+if __name__ == "__main__":
+    c = sys.argv[1] if len(sys.argv) > 1 else "unlock"
+    sys.exit({"unlock": cmd_unlock, "setup": cmd_setup, "reseal": cmd_reseal,
+              "status": cmd_status}.get(c, lambda: sys.exit(__doc__))() or 0)

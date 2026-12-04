@@ -1,0 +1,28 @@
+#!/bin/sh
+# nightlight [get|toggle|on|off|auto|apply] — warm screen from 20:00 to 07:00 (gammastep)
+#   toggle/on/off   manual choice, kept until the next 20:00 or 07:00 switch
+#   auto            follow the schedule again (run by nightlight.timer at 20:00 and 07:00)
+#   apply           re-apply the current state (login)
+WARM=3700 ON_AT=2000 OFF_AT=0700
+RUN=${XDG_RUNTIME_DIR:-/tmp}
+STATE=$RUN/nightlight OVR=$RUN/nightlight-override
+
+scheduled() { n=$(date +%H%M); if [ "$n" -ge $ON_AT ] || [ "$n" -lt $OFF_AT ]; then echo on; else echo off; fi; }
+get() { cat "$STATE" 2>/dev/null || echo off; }
+set_to() {  # fade in about a second
+    [ "$1" = on ] && steps="6000 5400 4800 4200 $WARM" || steps="4200 4800 5400 6000 6500"
+    [ "$(get)" = "$1" ] && steps=${steps##* }   # already there: just make sure
+    for t in $steps; do gammastep -P -O "$t" >/dev/null 2>&1; done
+    [ "$1" = off ] && gammastep -x >/dev/null 2>&1
+    echo "$1" > "$STATE"
+    command -v eww >/dev/null || PATH=$HOME/.local/bin:$PATH
+    eww update nightlight="$1" >/dev/null 2>&1 || true
+}
+case ${1:-get} in
+    get)    get ;;
+    toggle) [ "$(get)" = on ] && n=off || n=on; echo "$n" > "$OVR"; set_to "$n" ;;
+    on|off) echo "$1" > "$OVR"; set_to "$1" ;;
+    auto)   rm -f "$OVR"; set_to "$(scheduled)" ;;
+    apply)  if [ -f "$OVR" ]; then set_to "$(cat "$OVR")"; else set_to "$(scheduled)"; fi ;;
+    *) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
+esac

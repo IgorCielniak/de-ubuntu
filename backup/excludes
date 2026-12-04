@@ -1,0 +1,22 @@
+# not backed up: virtual/temporary filesystems, caches, swap, things that are re-downloaded
+/proc
+/sys
+/dev
+/run
+/tmp
+/var/tmp
+/mnt
+/media
+/lost+found
+/swap.img
+/var/cache
+/var/log/journal
+/var/lib/docker/overlay2
+/var/lib/containerd
+/home/*/.cache
+/root/.cache
+/home/*/.local/share/Trash
+/home/*/.npm
+/home/*/go/pkg/mod
+/home/*/.cargo/registry
+/home/*/de-ubuntu/secrets
