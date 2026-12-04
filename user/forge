@@ -1,0 +1,18 @@
+#!/bin/sh
+# forge [on|off|status] — Forgejo web UI through SSH at http://localhost:3000
+case ${1:-status} in
+on)
+    if ssh -O check server-forge 2>/dev/null; then echo "already on: http://localhost:3000"; exit 0; fi
+    echo "connecting..."
+    if ssh -fN -o ConnectTimeout=40 server-forge; then
+        echo "on: http://localhost:3000  ('forge off' to close)"
+        xdg-open http://localhost:3000 >/dev/null 2>&1 &
+    else
+        echo "failed (not reachable, or port 3000 already used here)" >&2; exit 1
+    fi ;;
+off)
+    ssh -O exit server-forge 2>/dev/null && echo "off" || echo "was not on" ;;
+status)
+    ssh -O check server-forge 2>/dev/null && echo "on: http://localhost:3000" || echo "off" ;;
+*) echo "usage: forge [on|off|status]" >&2; exit 2 ;;
+esac
