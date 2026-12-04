@@ -1,0 +1,37 @@
+# Nextcloud (CT 104): https://cloud.home.arpa through the Caddy proxy (CT 106, 192.168.1.211)
+services:
+  db:
+    image: mariadb:11.8
+    restart: unless-stopped
+    command: --transaction-isolation=READ-COMMITTED --log-bin=binlog --binlog-format=ROW
+    volumes: [/srv/nextcloud/db:/var/lib/mysql]
+    env_file: .env
+    environment:
+      MARIADB_DATABASE: nextcloud
+      MARIADB_USER: nextcloud
+      MARIADB_AUTO_UPGRADE: "1"
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+  app:
+    image: nextcloud:stable-apache
+    restart: unless-stopped
+    depends_on: [db, redis]
+    ports: ["80:80"]
+    volumes:
+      - /srv/nextcloud/html:/var/www/html
+      - /srv/nextcloud/data:/var/www/html/data
+    env_file: .env
+    environment:
+      MYSQL_HOST: db
+      MYSQL_DATABASE: nextcloud
+      MYSQL_USER: nextcloud
+      REDIS_HOST: redis
+      NEXTCLOUD_ADMIN_USER: igor
+      NEXTCLOUD_TRUSTED_DOMAINS: cloud.home.arpa
+      TRUSTED_PROXIES: 192.168.1.211
+      OVERWRITEPROTOCOL: https
+      OVERWRITEHOST: cloud.home.arpa
+      OVERWRITECLIURL: https://cloud.home.arpa
+      PHP_UPLOAD_LIMIT: 16G
+      PHP_MEMORY_LIMIT: 1G

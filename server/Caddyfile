@@ -1,0 +1,53 @@
+# HTTPS entry point for *.home.arpa (CT 106). Certificate from our own CA (home-ca on server0).
+{
+	auto_https disable_certs
+}
+
+(home) {
+	tls /etc/caddy/certs/home.crt /etc/caddy/certs/home.key
+}
+
+# the CA certificate for installing on devices (plain http: nothing trusts us yet at that point)
+http://ca.home.arpa {
+	root * /etc/caddy/public
+	header /home-ca.crt Content-Type application/x-x509-ca-cert
+	file_server browse
+}
+ca.home.arpa {
+	import home
+	root * /etc/caddy/public
+	header /home-ca.crt Content-Type application/x-x509-ca-cert
+	file_server browse
+}
+
+git.home.arpa {
+	import home
+	reverse_proxy 192.168.1.206:3000
+}
+pve.home.arpa {
+	import home
+	reverse_proxy https://192.168.1.204:8006 {
+		transport http {
+			tls_insecure_skip_verify
+		}
+	}
+}
+pve1.home.arpa {
+	import home
+	reverse_proxy https://192.168.1.42:8006 {
+		transport http {
+			tls_insecure_skip_verify
+		}
+	}
+}
+vault.home.arpa {
+	import home
+	reverse_proxy 192.168.1.203:80
+}
+cloud.home.arpa {
+	import home
+	request_body {
+		max_size 16GB
+	}
+	reverse_proxy 192.168.1.213:80
+}
