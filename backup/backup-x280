@@ -37,6 +37,7 @@ notify() {  # tell the logged-in user (failures only)
         notify-send -u critical -a backup -i dialog-error "Backup failed" "$1" 2>/dev/null || true
 }
 fail() { setstate failed "$1"; echo "FAILED: $1" >&2; [[ $cmd == run ]] && notify "$1"; exit 1; }
+trap 'setstate failed "interrupted (shutdown?), continues with the next run"; exit 1' TERM INT
 
 # metered = NetworkManager says so (phone hotspot marked metered, LTE profile) or a mobile-broadband route
 metered() {
