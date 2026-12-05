@@ -6,7 +6,8 @@ st=never last=0 msg="" since=0
 now=$(date +%s)
 out() { printf '{"text":"%s","class":"%s","tip":"%s"}\n' "$1" "$2" "${3//\"/\'}"; }
 age() { local s=$1; if (( s < 3600 )); then echo "$((s / 60))m"; elif (( s < 172800 )); then echo "$((s / 3600))h"; else echo "$((s / 86400))d"; fi; }
-active=no; systemctl is-active -q backup-x280.service backup-x280-now.service 2>/dev/null && active=yes
+# a running oneshot service is "activating", not "active"
+active=no; systemctl is-active backup-x280.service backup-x280-now.service 2>/dev/null | grep -qE "^(active|activating)$" && active=yes
 # "running" left behind by a shutdown/kill: the run was interrupted
 [[ $st == running && $active == no ]] && { st=failed; msg="interrupted (shutdown?), continues with the next run"; }
 if [[ $active == yes ]]; then
