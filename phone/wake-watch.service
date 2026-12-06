@@ -1,0 +1,10 @@
+[Unit]
+Description=Let the laptop wake the phone's VPN path (wake-watch)
+
+[Service]
+ExecStart=/home/defaultuser/.local/bin/wake-watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=post-user-session.target
