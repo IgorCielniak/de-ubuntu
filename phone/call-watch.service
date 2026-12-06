@@ -1,0 +1,11 @@
+[Unit]
+Description=Tell the laptop about incoming calls (call-watch)
+After=voicecall-manager.service
+
+[Service]
+ExecStart=/home/defaultuser/.local/bin/call-watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=post-user-session.target

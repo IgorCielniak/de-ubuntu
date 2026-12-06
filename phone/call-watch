@@ -1,0 +1,40 @@
+#!/bin/sh
+# call-watch (phone, user service) — the moment a call comes in: wake the VPN path and tell the laptop,
+# so the laptop's "Incoming call · Answer" prompt appears even when the phone was asleep / KDE Connect's link died.
+#   call-watch          watch (run by call-watch.service)
+#   call-watch test     send a test ring to the laptop
+# Laptop side: ~/.local/bin/phone-ring-listener (port 1763). Shared secret: ~/.config/call-watch/secret.
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/dbus/user_bus_socket
+LAPTOP=${LAPTOP:-10.8.0.2}          # the laptop's home-VPN address
+SECRET=$(cat "$HOME/.config/call-watch/secret") || exit 1
+M=org.nemomobile.voicecall.VoiceCallManager; C=org.nemomobile.voicecall.VoiceCall
+call() { gdbus call --session --dest org.nemomobile.voicecall --object-path "$@" 2>/dev/null; }
+get() { call "$1" --method org.freedesktop.DBus.Properties.Get "$2" "$3" | sed -E "s/^\(<(.*)>,\)$/\1/; s/^'//; s/'$//"; }
+calls() { { get / $M voiceCalls; get / $M activeVoiceCall; } | grep -oE "/[A-Za-z0-9_/]+" | sort -u; }
+incoming() {
+    for c in $(calls); do
+        s=$(get "$c" $C statusText)
+        if [ "$s" = incoming ] || [ "$s" = waiting ]; then get "$c" $C lineId; return 0; fi
+    done
+    return 1
+}
+send() {   # $1: number
+    ping -c1 -W2 10.8.0.1 >/dev/null 2>&1 &                       # wakes the VPN path (reaches the server)
+    ts=$(date +%s)
+    mac=$(printf '%s' "$SECRET|ring|$1|$ts" | sha256sum | cut -c1-32)
+    n=$(printf '%s' "$1" | sed 's/%/%25/g; s/+/%2B/g; s/ /%20/g; s/&/%26/g; s/#/%23/g')
+    curl -s -m 4 --retry 4 --retry-delay 1 --retry-all-errors \
+        "http://$LAPTOP:1763/ring?n=$n&t=$ts&m=$mac" >/dev/null 2>&1
+}
+if [ "${1:-}" = test ]; then send "TEST call-watch"; echo "sent (rc=$?)"; exit 0; fi
+
+last="" lastt=0
+gdbus monitor --session --dest org.nemomobile.voicecall --object-path / | while read -r line; do
+    case $line in *voiceCallsChanged*|*activeVoiceCallChanged*) ;; *) continue ;; esac
+    num=$(incoming) || continue
+    now=$(date +%s)
+    [ "$num" = "$last" ] && [ $((now - lastt)) -lt 60 ] && continue    # one message per call
+    last=$num lastt=$now
+    logger -t call-watch "incoming call from ${num:-unknown}: telling the laptop"
+    send "$num" &
+done
