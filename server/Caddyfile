@@ -5,6 +5,8 @@
 
 (home) {
 	tls /etc/caddy/certs/home.crt /etc/caddy/certs/home.key
+	# compress text (JS/CSS/HTML/JSON): the Vaultwarden web vault is 6 MB of JavaScript
+	encode zstd gzip
 }
 
 # the CA certificate for installing on devices (plain http: nothing trusts us yet at that point)
