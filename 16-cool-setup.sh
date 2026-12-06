@@ -30,6 +30,7 @@ if ask "USBGuard: allow every USB device connected now (incl. the internal camer
     else echo "IPCAllowedUsers=root $U" >> $C; fi
     grep -E "^(IPCAllowedUsers|ImplicitPolicyTarget|PresentDevicePolicy)=" $C
     install -d -m 755 /etc/usbguard/IPCAccessControl.d
+    install -m 600 /dev/null /etc/usbguard/IPCAccessControl.d/:$U   # usbguard refuses to start unless it is 0600
     printf 'Devices=list,modify,listen\nPolicy=list\nExceptions=listen\n' > /etc/usbguard/IPCAccessControl.d/:$U
     systemctl enable --now usbguard >/dev/null 2>&1; systemctl restart usbguard; sleep 1
     systemctl is-active usbguard; usbguard list-devices 2>/dev/null | awk '{print $2}' | sort | uniq -c
