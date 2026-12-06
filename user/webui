@@ -4,6 +4,11 @@
 : "${SSH_AUTH_SOCK:=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gcr/ssh}"; export SSH_AUTH_SOCK
 case ${1:-status} in
 on)
+    # through the VPN or at home the service has a proper address: no tunnel needed
+    if curl -s -o /dev/null -m 4 https://pve.home.arpa/; then
+        echo "on: https://pve.home.arpa  (direct, VPN/home network)"; xdg-open https://pve.home.arpa/ >/dev/null 2>&1 &
+        exit 0
+    fi
     if ssh -O check server-web 2>/dev/null; then echo "already on: https://localhost:8006"; exit 0; fi
     echo "connecting..."
     if ssh -fN -o ConnectTimeout=40 server-web; then

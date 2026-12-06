@@ -1,0 +1,24 @@
+#!/bin/sh
+# NetworkManager dispatcher: away from home -> WireGuard "home" on; at home -> off.
+# Home = the VPN/DNS container (192.168.1.209) answers with its known MAC on the local network.
+# Disable: sudo touch /etc/NetworkManager/home-vpn.disabled
+IF=$1; ACTION=$2
+case "$ACTION" in up|down|dhcp4-change|connectivity-change) ;; *) exit 0 ;; esac
+[ "$IF" = home ] && exit 0
+[ -e /etc/NetworkManager/home-vpn.disabled ] && exit 0
+HOME_MAC=bc:24:11:92:99:36
+sleep 3
+dev=$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+[ -z "$dev" ] || [ "$dev" = home ] && exit 0
+at_home=no
+if ip -4 addr show dev "$dev" | grep -q "inet 192\.168\.1\."; then
+    ping -c1 -W1 -I "$dev" 192.168.1.209 >/dev/null 2>&1
+    ip neigh show 192.168.1.209 dev "$dev" | grep -qi "$HOME_MAC" && at_home=yes
+fi
+active=no; nmcli -t -f NAME connection show --active | grep -qx home && active=yes
+if [ $at_home = yes ] && [ $active = yes ]; then
+    logger -t home-vpn "at home ($dev): VPN off"; nmcli connection down home >/dev/null 2>&1
+elif [ $at_home = no ] && [ $active = no ]; then
+    logger -t home-vpn "away ($dev): VPN on"; nmcli connection up home >/dev/null 2>&1
+fi
+exit 0

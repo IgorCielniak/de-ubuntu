@@ -42,7 +42,7 @@ current() {
     epp=$(read_f $CPU/cpu0/cpufreq/energy_performance_preference)
     turbo=$(read_f $PSTATE/no_turbo)
     maxp=$(read_f $PSTATE/max_perf_pct)
-    if   [[ $gov == performance && $turbo == 0 && $(pl_w 0) == 25 ]]; then echo turbo
+    if   [[ $gov == performance && $turbo == 0 && $(read_f $FAN | awk '/^level:/{print $2}') =~ ^(disengaged|full-speed)$ ]]; then echo turbo
     elif [[ $gov == performance && $turbo == 0 ]]; then echo performance
     elif [[ $gov == powersave && $epp == balance_performance && $turbo == 0 && $maxp == 100 ]]; then echo balanced
     elif [[ $gov == powersave && $epp == balance_power && $turbo == 1 && $maxp == 60 ]]; then echo saving
@@ -175,7 +175,11 @@ apply() {
     write_all "$max_pct"  $PSTATE/max_perf_pct
     case $mode in
         eco)   set_limits 9000000 15000000 450; enter_eco ;;
-        turbo) enter_turbo; set_limits 25000000 44000000 "${GPUMAX:-?}" ;;
+        turbo) enter_turbo
+               # never below what the firmware already allows (on the charger it sets 29/44 W itself)
+               local c1 c2; c1=$(read_f "$RAPL/constraint_0_power_limit_uw"); c2=$(read_f "$RAPL/constraint_1_power_limit_uw")
+               [[ $c1 =~ ^[0-9]+$ ]] || c1=0; [[ $c2 =~ ^[0-9]+$ ]] || c2=0
+               set_limits $(( c1 > 25000000 ? c1 : 25000000 )) $(( c2 > 44000000 ? c2 : 44000000 )) "${GPUMAX:-?}" ;;
         *)     set_limits "$PL1" "$PL2" "${GPUMAX:-?}" ;;
     esac
     if [[ -w $PLATFORM ]] && grep -qw "$platform" ${PLATFORM}_choices 2>/dev/null; then
