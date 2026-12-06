@@ -12,7 +12,12 @@
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }
 U="${SUDO_USER:?run via sudo from your user}"; H=$(getent passwd "$U" | cut -d: -f6); UID_=$(id -u "$U")
-ask() { read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
+ask() {  # DEUBUNTU_AUTO=1 (rebuild.sh): yes, except prompts matching DEUBUNTU_DECLINE
+  if [[ ${DEUBUNTU_AUTO:-} == 1 ]]; then
+    if [[ -n ${DEUBUNTU_DECLINE:-} && $1 =~ $DEUBUNTU_DECLINE ]]; then echo "==> $1 [auto: no]"; return 1; fi
+    echo "==> $1 [auto: yes]"; return 0
+  fi
+  read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
 asuser() { sudo -u "$U" HOME="$H" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_/bus" "$@"; }
 divert() { [[ -n $(dpkg-divert --list "$1") ]] || dpkg-divert --local --rename --divert "$1.ubuntu" --add "$1"; }
 TS=$(date +%F-%H%M)

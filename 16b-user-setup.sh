@@ -21,16 +21,23 @@ step "calendar: Nextcloud -> ~/.local/share/calendars (vdirsyncer), shown by kha
 systemctl --user daemon-reload; systemctl --user enable --now vdirsyncer.timer
 
 step "atuin: shell history synced with https://atuin.home.arpa (end-to-end encrypted)"
-if ! atuin status 2>/dev/null | grep -qi "username"; then
+if atuin status 2>/dev/null | grep -qi "username"; then
+    export ATUIN_SESSION=${ATUIN_SESSION:-$(atuin uuid)}
+    atuin import bash >/dev/null 2>&1 || true
+    atuin sync
+elif [[ ${DEUBUNTU_AUTO:-} == 1 ]]; then
+    echo "atuin: not logged in — later: atuin login -u igor (password + the key from your password manager), then atuin sync"
+else
+    echo "Already have an atuin account (registration is closed on the server)? Then Ctrl+C here and run: atuin login -u igor"
     read -rp "atuin username [igor]: " u; u=${u:-igor}
     read -rp "email (only stored on your own server): " m
     atuin register -u "$u" -e "$m"     # asks for a password
+    export ATUIN_SESSION=${ATUIN_SESSION:-$(atuin uuid)}
+    atuin import bash >/dev/null 2>&1 || true
+    atuin sync
+    echo "!! Store the atuin encryption key in your password manager (needed on new machines):"
+    echo "   atuin key"
 fi
-export ATUIN_SESSION=${ATUIN_SESSION:-$(atuin uuid)}
-atuin import bash >/dev/null 2>&1 || true
-atuin sync
-echo "!! Store the atuin encryption key in your password manager (needed on new machines):"
-echo "   atuin key"
 
 step "start: clipboard history, phone link"
 pgrep -x clipmenud >/dev/null || { command -v clipmenud >/dev/null && setsid -f clipmenud >/dev/null 2>&1; }

@@ -4,7 +4,12 @@
 # It asks for sudo only for the driver settings.
 set -euo pipefail
 [[ $EUID -ne 0 ]] || { echo "Run as your user, without sudo."; exit 1; }
-ask() { read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
+ask() {  # DEUBUNTU_AUTO=1 (rebuild.sh): yes, except prompts matching DEUBUNTU_DECLINE
+  if [[ ${DEUBUNTU_AUTO:-} == 1 ]]; then
+    if [[ -n ${DEUBUNTU_DECLINE:-} && $1 =~ $DEUBUNTU_DECLINE ]]; then echo "==> $1 [auto: no]"; return 1; fi
+    echo "==> $1 [auto: yes]"; return 0
+  fi
+  read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
 D=$(cd "$(dirname "$0")" && pwd)
 
 if [[ -f /etc/systemd/system/open-fprintd.service.d/no-debug.conf ]]; then

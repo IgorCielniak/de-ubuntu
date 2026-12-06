@@ -5,7 +5,12 @@
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }
 U=${SUDO_USER:?run via sudo from your user}
-ask() { read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
+ask() {  # DEUBUNTU_AUTO=1 (rebuild.sh): yes, except prompts matching DEUBUNTU_DECLINE
+  if [[ ${DEUBUNTU_AUTO:-} == 1 ]]; then
+    if [[ -n ${DEUBUNTU_DECLINE:-} && $1 =~ $DEUBUNTU_DECLINE ]]; then echo "==> $1 [auto: no]"; return 1; fi
+    echo "==> $1 [auto: yes]"; return 0
+  fi
+  read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
 
 echo "== packages from Ubuntu"
 apt-get install -y rofi rofimoji qalc xdotool xclip xsel autorandr playerctl khal vdirsyncer starship atuin usbguard \
