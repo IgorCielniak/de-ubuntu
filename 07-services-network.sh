@@ -21,8 +21,12 @@ for p in cloud-init sssd sssd-common libpam-sss libnss-sss ubuntu-fan ubuntu-dri
   installed "$p" && PKGS+=" $p"
 done
 if [[ -n $PKGS ]] && ask "Purge server/cloud leftovers:$PKGS? (cloud-init: cloud VMs; sssd: corporate logins; ubuntu-fan: container networking; ubuntu-drivers: NVIDIA helper; sysstat: stats collector; rsyslog: duplicate of the journal; cups-browsed: network printer discovery, your printer is USB)"; then
-  apt-get purge $PKGS
-  apt-get autoremove --purge
+  # what the desktop needs stays, even if it only came in as a dependency of ubuntu-desktop-minimal
+  for k in network-manager wpasupplicant bluez pipewire wireplumber pipewire-pulse xserver-xorg i3 i3-wm tlp; do
+    installed "$k" && apt-mark manual "$k" >/dev/null
+  done
+  apt-get ${DEUBUNTU_AUTO:+-y} purge $PKGS
+  apt-get ${DEUBUNTU_AUTO:+-y} autoremove --purge
   # sanity: sudo/login must still go through pam_unix
   grep -q pam_unix /etc/pam.d/common-auth || { echo "!! common-auth lost pam_unix, restoring"; cp "$BK/etc/pam.d/common-auth" /etc/pam.d/common-auth; }
   grep -E '^(passwd|group):' /etc/nsswitch.conf

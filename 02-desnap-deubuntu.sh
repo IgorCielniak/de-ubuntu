@@ -40,7 +40,7 @@ done
 
 # 1. Back up snap user data you keep (minus caches), copy Firefox + Discord data to normal locations.
 #    Copilot / Gemini / Antigravity / VS Code are dropped: their data is not backed up and is deleted.
-if ask "Back up ~/snap (Firefox, Discord, DBeaver) to ~/snap-backup-$TS and migrate Firefox + Discord data?"; then
+if [[ -d $H/snap ]] && ask "Back up ~/snap (Firefox, Discord, DBeaver) to ~/snap-backup-$TS and migrate Firefox + Discord data?"; then
   asuser rsync -a --exclude='.cache/' --exclude='.npm/' \
     --exclude='/copilot-cli/' --exclude='/gemini-cli/' --exclude='/antigravity-cli/' --exclude='/code/' \
     "$H/snap/" "$H/snap-backup-$TS/"

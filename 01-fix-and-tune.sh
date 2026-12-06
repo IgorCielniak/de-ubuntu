@@ -25,7 +25,9 @@ echo "Backup written to $BK"
 DIR=$(dirname "$(readlink -f "$0")")
 if ask "CPU: stop TLP touching EPP, install fixed powermode, apply 'balanced' at every boot?"; then
   # Empty value = TLP leaves EPP alone (tlp.conf is read last, so it must be set there).
-  if [[ -f /etc/tlp.conf ]]; then      # a fresh install has no TLP (power-profiles-daemon instead)
+  # TLP does the battery care (charge thresholds, charge-limit); a fresh install has power-profiles-daemon instead
+  dpkg -s tlp >/dev/null 2>&1 || apt-get install -y tlp >/dev/null
+  if [[ -f /etc/tlp.conf ]]; then
     sed -i '/^CPU_ENERGY_PERF_POLICY_ON_\(AC\|BAT\)=/d' /etc/tlp.conf
     printf '\n# EPP is managed by /usr/local/bin/powermode\nCPU_ENERGY_PERF_POLICY_ON_AC=""\nCPU_ENERGY_PERF_POLICY_ON_BAT=""\n' >> /etc/tlp.conf
   fi

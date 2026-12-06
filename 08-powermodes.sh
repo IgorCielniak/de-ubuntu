@@ -21,7 +21,7 @@ if ! lsinitramfs "/boot/initrd.img-$(uname -r)" | grep -q 'etc/modprobe.d/thinkp
 fi
 
 # TLP: don't let the LTE modem USB-autosuspend (stalls / slow reconnects)
-sed -i -E 's/^#?USB_EXCLUDE_WWAN=.*/USB_EXCLUDE_WWAN=1/' /etc/tlp.conf
+[[ -f /etc/tlp.conf ]] && sed -i -E 's/^#?USB_EXCLUDE_WWAN=.*/USB_EXCLUDE_WWAN=1/' /etc/tlp.conf
 
 # charge to 100 % on demand (bar button while plugged in), back to 75/80 % when unplugged
 install -m755 -o root -g root "$D/charge-limit" /usr/local/bin/charge-limit
