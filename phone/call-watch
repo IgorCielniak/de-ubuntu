@@ -10,7 +10,10 @@ SECRET=$(cat "$HOME/.config/call-watch/secret") || exit 1
 M=org.nemomobile.voicecall.VoiceCallManager; C=org.nemomobile.voicecall.VoiceCall
 call() { gdbus call --session --dest org.nemomobile.voicecall --object-path "$@" 2>/dev/null; }
 get() { call "$1" --method org.freedesktop.DBus.Properties.Get "$2" "$3" | sed -E "s/^\(<(.*)>,\)$/\1/; s/^'//; s/'$//"; }
-calls() { { get / $M voiceCalls; get / $M activeVoiceCall; } | grep -oE "/[A-Za-z0-9_/]+" | sort -u; }
+calls() {   # the call objects that exist: children of /calls (voiceCalls lists internal ids, not paths)
+    gdbus introspect --session --dest org.nemomobile.voicecall --object-path /calls 2>/dev/null \
+        | sed -n 's/^ *node \([A-Za-z0-9_]*\) .*/\/calls\/\1/p'
+}
 incoming() {
     for c in $(calls); do
         s=$(get "$c" $C statusText)
