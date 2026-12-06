@@ -12,7 +12,7 @@ ask() {  # DEUBUNTU_AUTO=1 (rebuild.sh): yes, except prompts matching DEUBUNTU_D
   read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
 asuser() { sudo -u "$U" "$@"; }
 
-BK=/root/de-ubuntu-backup-$(date +%F-%H%M)
+BK=/root/de-ubuntu-backup-$(date +%F-%H%M%S)-01
 mkdir -p "$BK"
 cp -a /etc "$BK/etc"
 dpkg --get-selections > "$BK/dpkg-selections.txt"
@@ -25,8 +25,10 @@ echo "Backup written to $BK"
 DIR=$(dirname "$(readlink -f "$0")")
 if ask "CPU: stop TLP touching EPP, install fixed powermode, apply 'balanced' at every boot?"; then
   # Empty value = TLP leaves EPP alone (tlp.conf is read last, so it must be set there).
-  sed -i '/^CPU_ENERGY_PERF_POLICY_ON_\(AC\|BAT\)=/d' /etc/tlp.conf
-  printf '\n# EPP is managed by /usr/local/bin/powermode\nCPU_ENERGY_PERF_POLICY_ON_AC=""\nCPU_ENERGY_PERF_POLICY_ON_BAT=""\n' >> /etc/tlp.conf
+  if [[ -f /etc/tlp.conf ]]; then      # a fresh install has no TLP (power-profiles-daemon instead)
+    sed -i '/^CPU_ENERGY_PERF_POLICY_ON_\(AC\|BAT\)=/d' /etc/tlp.conf
+    printf '\n# EPP is managed by /usr/local/bin/powermode\nCPU_ENERGY_PERF_POLICY_ON_AC=""\nCPU_ENERGY_PERF_POLICY_ON_BAT=""\n' >> /etc/tlp.conf
+  fi
   install -m 755 -o root -g root "$DIR/powermode" /usr/local/bin/powermode
   cat > /etc/systemd/system/powermode.service <<'EOF'
 [Unit]
@@ -42,7 +44,7 @@ WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
   systemctl enable --now powermode.service
-  tlp start >/dev/null
+  command -v tlp >/dev/null && tlp start >/dev/null
   /usr/local/bin/powermode status
 fi
 

@@ -14,7 +14,7 @@ ask() {  # DEUBUNTU_AUTO=1 (rebuild.sh): yes, except prompts matching DEUBUNTU_D
   read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
 asuser() { sudo -u "$U" "$@"; }
 installed() { [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null) == "ii " ]]; }
-TS=$(date +%F-%H%M)
+TS=$(date +%F-%H%M%S)-$(basename "$0" .sh)
 
 installed ly || { echo "ly is not installed. First run (as yourself):  lpm build codeberg:fairyglade/ly --native"; exit 1; }
 

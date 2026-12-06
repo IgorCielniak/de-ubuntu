@@ -20,7 +20,7 @@ ask() {  # DEUBUNTU_AUTO=1 (rebuild.sh): yes, except prompts matching DEUBUNTU_D
   read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
 asuser() { sudo -u "$U" HOME="$H" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_/bus" "$@"; }
 divert() { [[ -n $(dpkg-divert --list "$1") ]] || dpkg-divert --local --rename --divert "$1.ubuntu" --add "$1"; }
-TS=$(date +%F-%H%M)
+TS=$(date +%F-%H%M%S)-$(basename "$0" .sh)
 BK=/root/de-ubuntu-backup-$TS; mkdir -p "$BK"; cp -a /etc "$BK/etc"; echo "System backup: $BK"
 
 if ask "Name the system \"Linux\" (os-release, console login banner), regenerated after every apt run?"; then
@@ -66,6 +66,7 @@ if ask "Boot splash: remove the Ubuntu logo (Lenovo logo + spinner stay), rebuil
   # watermark = "ubuntu" text; bgrt-fallback = Ubuntu logo, shown when the firmware has no
   # boot logo of its own (the X280 has none), so both become transparent: spinner only
   W=/usr/share/plymouth/themes/spinner/watermark.png
+  command -v convert >/dev/null || apt-get install -y imagemagick >/dev/null
   divert "$W"; convert -size 1x1 xc:none "png32:$W"
   # the X280 firmware has no boot logo, so the "fallback" is what you see: a "Linux" wordmark
   F=/usr/share/plymouth/themes/spinner/bgrt-fallback.png

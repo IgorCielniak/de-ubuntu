@@ -11,7 +11,7 @@ ask() {  # DEUBUNTU_AUTO=1 (rebuild.sh): yes, except prompts matching DEUBUNTU_D
   fi
   read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
 asuser() { sudo -u "$U" "$@"; }
-TS=$(date +%F-%H%M)
+TS=$(date +%F-%H%M%S)-$(basename "$0" .sh)
 
 BK=/root/de-ubuntu-backup-$TS
 mkdir -p "$BK"; cp -a /etc "$BK/etc"

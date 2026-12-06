@@ -105,14 +105,22 @@ step_dotfiles() {
 }
 
 # ---------------------------------------------------------------- lpm
+lpm_sources() {  # the same sources as on the laptop; builds on Ubuntu need the "ubuntu" one
+    local s
+    for s in ubuntu debian alpine arch fedora void; do lpm source enable "$s" >/dev/null 2>&1 || sudo lpm source enable "$s" >/dev/null 2>&1; done
+    echo "lpm sources: $(lpm source list 2>/dev/null | awk '$2=="enabled"{print $1}' | paste -sd' ')"
+    say "lpm: refreshing package indexes (a few minutes the first time)"
+    lpm update -q || sudo lpm update -q
+}
 step_lpm() {
-    command -v lpm >/dev/null && { say "lpm: already installed ($(lpm --version 2>/dev/null | head -1))"; return 0; }
+    if command -v lpm >/dev/null; then say "lpm: already installed ($(lpm --version 2>/dev/null | head -1))"; lpm_sources; return; fi
     say "lpm from its GitHub release"
     local tmp; tmp=$(mktemp -d)
     curl -fsSL -o "$tmp/install.sh" https://github.com/IgorCielniak/lpm/releases/latest/download/install.sh || return 1
     grep -qF "$LPM_PUBKEY" "$tmp/install.sh" || { warn "the downloaded lpm installer does not carry the pinned release key — stopped"; return 1; }
     sudo env LPM_REQUIRE_SIGNATURE=1 LPM_INSTALL_DIR=/usr/bin sh "$tmp/install.sh"; local rc=$?
-    rm -rf "$tmp"; return $rc
+    rm -rf "$tmp"; (( rc == 0 )) || return $rc
+    lpm_sources
 }
 
 # ---------------------------------------------------------------- phases
@@ -120,6 +128,10 @@ step_phases() {
     local p f rc failed=()
     for p in "${SYSTEM_PHASES[@]}"; do
         f=$(ls "$REPO"/"$p"-*.sh 2>/dev/null | head -1); [[ -n $f ]] || continue
+        if [[ $p == 03 ]] && ! dpkg -s ly >/dev/null 2>&1; then          # phase 03 needs the ly login manager
+            say "ly login manager (lpm native build, needed by phase 03)"
+            lpm build codeberg:fairyglade/ly --native -y || warn "ly build failed — phase 03 will stop"
+        fi
         say "phase $(basename "$f")"
         sudo DEUBUNTU_AUTO=1 DEUBUNTU_DECLINE="$DECLINE" DEBIAN_FRONTEND=noninteractive \
             bash "$f" < /dev/null 2>&1 | tee "$LOG/phase-$p.log"

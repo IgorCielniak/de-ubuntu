@@ -12,7 +12,7 @@ ask() {  # DEUBUNTU_AUTO=1 (rebuild.sh): yes, except prompts matching DEUBUNTU_D
   read -rp $'\n'"==> $1 [y/N] " a; [[ $a == [yY]* ]]; }
 asuser() { sudo -u "$U" HOME="$H" XDG_RUNTIME_DIR="/run/user/$UID_" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_/bus" "$@"; }
 installed() { [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null) == "ii " ]]; }
-TS=$(date +%F-%H%M)
+TS=$(date +%F-%H%M%S)-$(basename "$0" .sh)
 BK=/root/de-ubuntu-backup-$TS; mkdir -p "$BK"; cp -a /etc "$BK/etc"; echo "System backup: $BK"
 
 # ---------------------------------------------------------------- services
