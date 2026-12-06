@@ -47,7 +47,7 @@ EOF
   systemctl daemon-reload
   systemctl enable --now powermode.service || echo "!! powermode.service did not start (no CPU power controls, e.g. a VM?) — continuing"
   command -v tlp >/dev/null && tlp start >/dev/null
-  /usr/local/bin/powermode status
+  /usr/local/bin/powermode status || echo "!! powermode status failed (no CPU power controls here?)"
 fi
 
 # 2. Kernel: newest stable mainline (7.3.7) as default.
