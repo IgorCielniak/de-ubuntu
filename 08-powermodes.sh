@@ -36,7 +36,7 @@ udevadm control --reload
 
 tlp start >/dev/null 2>&1 || true
 echo "modem USB power: $(cat /sys/bus/usb/devices/1-6/power/control 2>/dev/null || echo '?')  (want: on)"
-echo "charge limit: $(/usr/local/bin/charge-limit get)  fan control: $(cat /sys/module/thinkpad_acpi/parameters/fan_control) (Y after reboot)"
+echo "charge limit: $(/usr/local/bin/charge-limit get)  fan control: $(cat /sys/module/thinkpad_acpi/parameters/fan_control 2>/dev/null || echo n/a) (Y after reboot)"
 /usr/local/bin/powermode balanced >/dev/null
 /usr/local/bin/powermode status | head -1
 echo -e "\nPhase 8 done."

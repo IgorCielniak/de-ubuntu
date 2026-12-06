@@ -45,7 +45,7 @@ ExecStart=/usr/local/bin/powermode balanced
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now powermode.service
+  systemctl enable --now powermode.service || echo "!! powermode.service did not start (no CPU power controls, e.g. a VM?) — continuing"
   command -v tlp >/dev/null && tlp start >/dev/null
   /usr/local/bin/powermode status
 fi

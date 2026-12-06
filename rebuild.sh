@@ -126,6 +126,7 @@ step_lpm() {
 # ---------------------------------------------------------------- phases
 step_phases() {
     local p f rc failed=()
+    APTYES=$(mktemp); echo 'APT::Get::Assume-Yes "true";' > "$APTYES"; chmod 644 "$APTYES"   # unattended: apt never asks
     for p in "${SYSTEM_PHASES[@]}"; do
         f=$(ls "$REPO"/"$p"-*.sh 2>/dev/null | head -1); [[ -n $f ]] || continue
         if [[ $p == 03 ]] && ! dpkg -s ly >/dev/null 2>&1; then          # phase 03 needs the ly login manager
@@ -133,7 +134,7 @@ step_phases() {
             lpm build codeberg:fairyglade/ly --native -y || warn "ly build failed — phase 03 will stop"
         fi
         say "phase $(basename "$f")"
-        sudo DEUBUNTU_AUTO=1 DEUBUNTU_DECLINE="$DECLINE" DEBIAN_FRONTEND=noninteractive \
+        sudo DEUBUNTU_AUTO=1 DEUBUNTU_DECLINE="$DECLINE" DEBIAN_FRONTEND=noninteractive APT_CONFIG="$APTYES" \
             bash "$f" < /dev/null 2>&1 | tee "$LOG/phase-$p.log"
         rc=${PIPESTATUS[0]}; RESULT[phase-$p]=$rc
         (( rc == 0 )) || { failed+=("$p"); warn "phase $p exited $rc (log: $LOG/phase-$p.log) — continuing"; }

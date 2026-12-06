@@ -68,14 +68,17 @@ fi
 
 # ---------------------------------------------------------------- network
 if ask "LTE: keep one mobile profile (remove 2 duplicates), connect automatically and retry forever after drops; Wi-Fi stays preferred for traffic when both are up?"; then
-  KEEP=6488d258-75c4-4d46-a476-d62c09ff9f30
+  KEEP=6488d258-75c4-4d46-a476-d62c09ff9f30          # the X280's LTE profile (comes back with a secrets restore)
   for u in de2a7ec3-6873-4ee6-9f0d-9b3eb7382e9f d5efc619-ebe8-4602-b0e4-8a1fa19c36b3; do
     nmcli connection delete uuid "$u" 2>/dev/null || true
   done
+  nmcli -t -f UUID connection show | grep -qx "$KEEP" \
+    || KEEP=$(nmcli -t -f UUID,TYPE connection show | awk -F: '$2=="gsm"{print $1; exit}')
   # retries 0 = unlimited; IPv6 off: Orange gives this APN IPv4 only ("modem IP method unsupported")
-  nmcli connection modify uuid "$KEEP" connection.id "LTE" connection.autoconnect yes \
+  [[ -n $KEEP ]] || echo "no mobile (LTE) profile yet — NetworkManager makes one once the modem is set up; rerun this phase then"
+  [[ -n $KEEP ]] && nmcli connection modify uuid "$KEEP" connection.id "LTE" connection.autoconnect yes \
     connection.autoconnect-retries 0 ipv6.method disabled ipv4.route-metric 700
-  nmcli -f connection.id,connection.autoconnect,connection.autoconnect-retries,gsm.apn connection show uuid "$KEEP"
+  [[ -n $KEEP ]] && nmcli -f connection.id,connection.autoconnect,connection.autoconnect-retries,gsm.apn connection show uuid "$KEEP"
   # after resume the modem sometimes comes back late or not at all: check 25 s later, restart ModemManager if gone
   cat > /usr/local/sbin/modem-check <<'EOF'
 #!/bin/sh
