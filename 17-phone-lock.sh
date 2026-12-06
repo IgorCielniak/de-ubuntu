@@ -9,7 +9,7 @@ D=$(cd "$(dirname "$0")" && pwd)
 mac=${1:-$(bluetoothctl devices Paired 2>/dev/null | grep -iE "jolla|sailfish" | awk '{print $2}' | head -1)}
 [[ $mac =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || { echo "phone not found among paired devices; pair it first or pass its address"; exit 1; }
 echo "phone: $mac ($(bluetoothctl info "$mac" | sed -n 's/^\s*Name: //p'))"
-printf '# phone-lock: lock when this phone leaves Bluetooth range\nPHONE_BT=%s\nINTERVAL=15\nMISSES=4\n' "$mac" > /etc/phone-lock.conf
+printf '# phone-lock: lock when this phone has not answered for LOCK_AFTER seconds\nPHONE_BT=%s\nLOCK_AFTER=10\nINTERVAL=2\n' "$mac" > /etc/phone-lock.conf
 install -m 755 "$D/user/phone-lock" /usr/local/sbin/phone-lock
 cat > /etc/systemd/system/phone-lock.service <<'EOF'
 [Unit]
@@ -23,6 +23,6 @@ RestartSec=30
 [Install]
 WantedBy=multi-user.target
 EOF
-systemctl daemon-reload; systemctl enable --now phone-lock
+systemctl daemon-reload; systemctl enable phone-lock; systemctl restart phone-lock
 echo -n "test ping to the phone: "; l2ping -c 1 -t 3 "$mac" >/dev/null 2>&1 && echo "answers" || echo "no answer (Bluetooth on, phone nearby?)"
 echo "Phase 17 done. Log: journalctl -t phone-lock"
