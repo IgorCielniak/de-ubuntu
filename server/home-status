@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""home-status (server0, every 5 min): one JSON summary of every server check for the laptop's bar,
+served by the proxy as https://status.home.arpa/status.json.
+state: ok | warn | bad. Each check: {"name", "state", "detail"}."""
+import json, subprocess, time
+
+def sh(cmd, timeout=60):
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+checks = []
+def add(name, state, detail=""):
+    checks.append({"name": name, "state": state, "detail": detail})
+
+def lines_check(name, cmd, warn_only=False):
+    try:
+        rc, out = sh(cmd, timeout=120)
+    except subprocess.TimeoutExpired:
+        add(name, "bad", "check timed out"); return
+    problems = [l for l in out.splitlines() if l.strip() and l.strip() != "all good"]
+    if rc == 0 and not problems:
+        add(name, "ok", "all good")
+    else:
+        add(name, "warn" if warn_only else "bad", "; ".join(problems)[:300] or f"exit {rc}")
+
+# services: Forgejo, runner, mirrors, Vaultwarden, Nextcloud, VPN, certificate (also sends ntfy on change)
+lines_check("services", "/usr/local/sbin/forge-alert")
+# backups
+lines_check("backups", "pct exec 100 -- env PATH=/usr/local/bin:/usr/bin:/bin backupctl alert")
+lines_check("backup copy (server1)", "ssh -o BatchMode=yes -o ConnectTimeout=10 root@server1 "
+            "'pct exec 110 -- env PATH=/usr/local/bin:/usr/bin:/bin backupctl alert --max-age 96h'")
+
+# cluster
+rc, out = sh("corosync-quorumtool -s")
+votes = next((l.split()[-1] for l in out.splitlines() if l.startswith("Total votes")), "?")
+quorate = "Quorate:          Yes" in out or "Quorate: Yes" in " ".join(out.split())
+if not quorate:
+    add("cluster", "bad", "not quorate")
+elif votes != "2":
+    add("cluster", "warn", f"only {votes} of 2 servers in the cluster")
+else:
+    add("cluster", "ok", "both servers")
+
+# disks: SMART health and space, on both servers
+for node, pre in (("server0", ""), ("server1", "ssh -o BatchMode=yes -o ConnectTimeout=10 root@server1 ")):
+    try:
+        rc, health = sh(pre + "'smartctl -H /dev/nvme0n1'" if pre else "smartctl -H /dev/nvme0n1")
+        rc2, pool = sh(pre + "'lvs --noheadings -o data_percent pve/data'" if pre else "lvs --noheadings -o data_percent pve/data")
+        rc3, root = sh(pre + "'df --output=pcent / | tail -1'" if pre else "df --output=pcent / | tail -1")
+    except subprocess.TimeoutExpired:
+        add(f"{node} disk", "bad", "unreachable"); continue
+    ok_smart = "PASSED" in health
+    p_pool = float(pool.strip() or 0); p_root = int(root.strip().rstrip("%") or 0)
+    st = "bad" if not ok_smart or p_pool > 90 or p_root > 90 else ("warn" if p_pool > 80 or p_root > 80 else "ok")
+    add(f"{node} disk", st, f"SMART {'ok' if ok_smart else 'FAILING'}, pool {p_pool:.0f}%, system {p_root}%")
+
+# containers that should run (onboot=1) but don't
+rc, out = sh("for id in $(pct list | awk 'NR>1{print $1}'); do "
+             "  grep -q '^onboot: 1' /etc/pve/lxc/$id.conf 2>/dev/null && "
+             "  [ \"$(pct status $id | awk '{print $2}')\" != running ] && echo \"CT $id ($(pct config $id | sed -n 's/^hostname: //p')) stopped\"; done; true")
+stopped = [l for l in out.splitlines() if l.strip()]
+add("containers", "bad" if stopped else "ok", "; ".join(stopped) or "all running")
+
+order = {"ok": 0, "warn": 1, "bad": 2}
+state = max((c["state"] for c in checks), key=lambda s: order[s])
+doc = {"state": state, "checked": int(time.time()), "checks": checks}
+tmp = "/run/home-status.json"
+json.dump(doc, open(tmp, "w"), indent=1)
+subprocess.run(["pct", "push", "106", tmp, "/srv/status/status.json", "--perms", "644"], check=True)
+print(state, "·", "; ".join(f"{c['name']}: {c['state']}" for c in checks))

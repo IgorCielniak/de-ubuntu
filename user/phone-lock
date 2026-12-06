@@ -1,0 +1,24 @@
+#!/bin/bash
+# phone-lock (root service): lock the screen when the paired phone leaves Bluetooth range.
+# Only on the change "phone was here -> gone ~1 min": never repeatedly, never unlocks.
+# Does nothing while the laptop's own Bluetooth is off. Config: /etc/phone-lock.conf (PHONE_BT=AA:BB:..)
+. "${PHONE_LOCK_CONF:-/etc/phone-lock.conf}" 2>/dev/null
+[[ -n ${PHONE_BT:-} ]] || { echo "no PHONE_BT in /etc/phone-lock.conf"; exit 1; }
+INTERVAL=${INTERVAL:-15} MISSES=${MISSES:-4}
+seen=0 miss=0
+while true; do
+    if ! bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; then
+        seen=0 miss=0                                   # our Bluetooth is off: can't tell, don't lock
+    elif l2ping -c 1 -t 3 "$PHONE_BT" >/dev/null 2>&1; then
+        [[ $seen == 0 ]] && logger -t phone-lock "phone in range"
+        seen=1 miss=0
+    elif [[ $seen == 1 ]]; then
+        miss=$((miss + 1))
+        if (( miss >= MISSES )); then
+            logger -t phone-lock "phone out of range ($MISSES checks, $INTERVAL s apart): locking"
+            loginctl lock-sessions
+            seen=0 miss=0                               # lock once; wait until it's back
+        fi
+    fi
+    sleep "$INTERVAL"
+done

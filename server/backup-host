@@ -17,4 +17,7 @@ pct exec 101 -- su git -s /bin/sh -c "cd /var/lib/forgejo && /usr/local/bin/forg
 pct exec 103 -- sqlite3 /var/lib/vaultwarden/db.sqlite3 ".backup /var/lib/vaultwarden/db-backup.sqlite3"
 pct exec 103 -- tar -C /var/lib/vaultwarden -cf - --exclude ./db.sqlite3 --exclude ./db.sqlite3-wal --exclude ./db.sqlite3-shm . | \
     restic backup --stdin --stdin-filename vaultwarden.tar --host server0 --tag vault --quiet
+# atuin (shell history sync, end-to-end encrypted): database dump
+pct exec 108 -- su postgres -c "pg_dump -Fc atuin" | \
+    restic backup --stdin --stdin-filename atuin.pgdump --host server0 --tag atuin --quiet
 echo "backup ok"

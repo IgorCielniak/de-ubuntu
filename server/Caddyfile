@@ -56,3 +56,16 @@ cloud.home.arpa {
 	}
 	reverse_proxy 192.168.1.213:80
 }
+
+# server status for the laptop's bar (written every 5 min by home-status on server0)
+status.home.arpa {
+	import home
+	root * /srv/status
+	header Cache-Control "no-store"
+	file_server
+}
+
+atuin.home.arpa {
+	import home
+	reverse_proxy 192.168.1.214:8888
+}
