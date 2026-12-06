@@ -56,8 +56,8 @@ want() {  # should this step run?
 exec > >(tee -a "$LOG/rebuild-$(date +%F-%H%M).log") 2>&1
 say "rebuild of the X280 setup from $REPO (logs: $LOG)"
 . /etc/os-release; [[ $VERSION_ID == 26.04 ]] || warn "this is Ubuntu $VERSION_ID; the phases were written for 26.04"
-sudo -v || exit 1
-( while true; do sudo -n -v 2>/dev/null; sleep 50; done ) & KEEP=$!; trap 'kill $KEEP 2>/dev/null' EXIT
+sudo -n true 2>/dev/null || sudo -v || exit 1          # asks once (password or fingerprint) unless sudo is passwordless
+( while true; do sudo -n true 2>/dev/null; sleep 50; done ) & KEEP=$!; trap 'kill $KEEP 2>/dev/null' EXIT
 sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl openssl restic jq >/dev/null
 
 # ---------------------------------------------------------------- secrets
