@@ -38,9 +38,8 @@ IPv4.INPUT.RULES = -s 10.8.0.2/32 -p tcp -m tcp --dport 22 -j ACCEPT
 EOF
 echo "rule written"
 
-echo "== 3. restarting connman (network back in a few seconds)"
-sleep 2
-systemctl restart connman
-sleep 8
-iptables -S 2>/dev/null | grep -- "--dport 22" | sed 's/^/   /'
+echo "== 3. restarting connman in 3 s (network, hotspot and VPN back in ~10 s)"
+echo "   If you are connected over SSH, this session will drop now — that is expected."
 echo "Done. On the laptop: phone-files (or the panel's Phone → files)."
+# detached, so it still happens when this SSH session (over the hotspot) drops
+setsid sh -c 'sleep 3; systemctl restart connman' </dev/null >/dev/null 2>&1 &
