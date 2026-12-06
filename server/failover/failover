@@ -1,0 +1,41 @@
+#!/bin/bash
+# server1: start one of server0's small services here from its latest copy (ct-replicate, every 6 h).
+#   failover <CT>          real failover: only if server0 is really down (refuses otherwise)
+#   failover --test <CT>   restore the copy as CT 9<CT> WITHOUT network, check it, delete it again
+#   failover --list        show available copies
+set -uo pipefail
+DEST=/var/lib/vz/dump-replica; S0=192.168.1.204
+case ${1:-} in
+--list) ls -lh $DEST/ 2>/dev/null | awk 'NR>1{print $5, $6, $7, $8, $9}'; exit 0 ;;
+--test) test=1; id=${2:?CT id} ;;
+[0-9]*) test=0; id=$1 ;;
+*) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+f=$(ls -t $DEST/vzdump-lxc-$id-*.tar.zst 2>/dev/null | head -1)
+[ -n "$f" ] || { echo "no copy of CT $id in $DEST"; exit 1; }
+echo "copy: $(basename "$f") ($(du -h "$f" | cut -f1))"
+if [ $test = 1 ]; then
+    t=9$id; pct status $t >/dev/null 2>&1 && pct destroy $t --purge >/dev/null
+    pct restore $t "$f" --storage local-lvm --unique 1 >/dev/null 2>&1 || { echo "TEST FAILED: restore"; exit 1; }
+    pct set $t --net0 "$(pct config $t | sed -n 's/^net0: //p' | sed -E 's/,?link_down=1//'),link_down=1" --onboot 0 >/dev/null
+    pct start $t && sleep 8
+    st=$(pct status $t | awk '{print $2}'); os=$(pct exec $t -- sh -c '. /etc/os-release; echo $PRETTY_NAME' 2>/dev/null)
+    svc=$(pct exec $t -- sh -c 'systemctl list-units --type=service --state=failed --no-legend | wc -l' 2>/dev/null)
+    pct stop $t >/dev/null 2>&1; pct destroy $t --purge >/dev/null
+    echo "TEST CT $t: $st, $os, failed services: ${svc:-?} (network was disconnected; removed again)"
+    [ "$st" = running ] && exit 0 || exit 1
+fi
+# --- real failover: server0 must be gone
+if ping -c 3 -W 2 $S0 >/dev/null 2>&1; then
+    echo "server0 ($S0) still answers ping: NOT failing over (both would run CT $id). Shut it down first."; exit 1
+fi
+if corosync-quorumtool -l 2>/dev/null | grep -q server0; then
+    echo "server0 is still a cluster member: NOT failing over."; exit 1
+fi
+read -rp "server0 is unreachable. Start CT $id here from $(basename "$f")? [y/N] " a; [[ $a == [yY]* ]] || exit 1
+c=/etc/pve/nodes/server0/lxc/$id.conf
+[ -f $c ] && { mkdir -p /root/failover; cp $c /root/failover/$id.conf.server0.$(date +%F-%H%M); rm $c; echo "old config of CT $id (server0) saved in /root/failover"; }
+pct restore $id "$f" --storage local-lvm || exit 1
+pct set $id --onboot 1 >/dev/null
+pct start $id && echo "CT $id runs on server1 now ($(pct config $id | sed -n 's/^hostname: //p'))."
+echo "When server0 is back: see FAILOVER.md (failback), and don't start CT $id there."

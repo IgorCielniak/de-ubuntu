@@ -1,0 +1,23 @@
+#!/bin/bash
+# server0, every 6 h: full copies of the small services to server1, so they can be started there if server0 dies.
+# Restore there with:  failover <CT>   (see FAILOVER.md)
+set -uo pipefail
+CTS="101 103 105 106"            # git, vault, vpn, proxy (Nextcloud/backup are too big for server1)
+TMP=/var/lib/vz/dump-replica     # local staging, emptied after the copy
+DEST=/var/lib/vz/dump-replica    # on server1
+KEEP=2
+mkdir -p $TMP; rc=0
+ssh -o BatchMode=yes root@server1 "mkdir -p $DEST"
+for id in $CTS; do
+    rm -f $TMP/vzdump-lxc-$id-*
+    if ! vzdump $id --mode snapshot --compress zstd --dumpdir $TMP --quiet 1 >/tmp/ct-replicate-$id.log 2>&1; then
+        echo "CT $id: vzdump failed: $(tail -1 /tmp/ct-replicate-$id.log)"; rc=1; continue
+    fi
+    f=$(ls -t $TMP/vzdump-lxc-$id-*.tar.zst | head -1)
+    if scp -q -o BatchMode=yes "$f" root@server1:$DEST/ && \
+       ssh -o BatchMode=yes root@server1 "ls -t $DEST/vzdump-lxc-$id-*.tar.zst | tail -n +$((KEEP+1)) | xargs -r rm -f"; then
+        echo "CT $id: $(basename "$f") ($(du -h "$f" | cut -f1)) -> server1"
+    else echo "CT $id: copy to server1 failed"; rc=1; fi
+    rm -f $TMP/vzdump-lxc-$id-*
+done
+exit $rc
