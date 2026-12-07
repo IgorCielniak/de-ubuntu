@@ -14,7 +14,7 @@
 #   dotfiles  ~/.dotfiles (bare repo) from Forgejo, checked out into ~ (overwritten files are kept aside)
 #   lpm       lpm from its GitHub release (signature checked against the key pinned below)
 #   phases    every phase in order, unattended; hands-on prompts (fingerprint, TPM, first backup) are declined
-#   tools     eww 0.6.0, i3lock-color, betterlockscreen, knobs, msgs (built with lpm)
+#   tools     eww (the commit the laptop runs), i3lock-color, betterlockscreen, knobs, msgs (built with lpm)
 #   user      16b user setup, user services and timers enabled
 # Options:
 #   --yes             no questions at all (secrets step needs RESTIC_PASSWORD / RESTIC_REST_PASSWORD in the env)
@@ -175,8 +175,10 @@ step_tools() {
         [[ -x /usr/local/bin/$1 && ! -e ~/.local/bin/$1 ]] && ln -s /usr/local/bin/"$1" ~/.local/bin/"$1"
         return 0
     }
-    say "eww 0.6.0 (the bar) — built from source, ~10 min"
-    tool eww github:elkowar/eww@v0.6.0
+    # the exact eww the laptop runs (`eww --version`: 0.6.0 48f5aa8b…, July 2026), not the v0.6.0 tag (April 2024,
+    # which calls itself 0.5.0): the bar config is tested against this one
+    say "eww (the bar, commit 48f5aa8b) — built from source, ~10 min"
+    tool eww github:elkowar/eww@48f5aa8b379adf29da0b0bb9ca04164f65d8bdaa
     say "i3lock-color + betterlockscreen (the lock screen)"
     tool i3lock github:Raymo111/i3lock-color
     tool betterlockscreen github:betterlockscreen/betterlockscreen@v4.4.0
