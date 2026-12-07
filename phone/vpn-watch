@@ -4,13 +4,19 @@
 # any more (until it's toggled by hand). This checks the tunnel after every network change and every 2 minutes:
 # if the VPN is on but the VPN server doesn't answer through it (twice), it reconnects the VPN.
 # A VPN you switched off stays off. Repeated failures back off to one attempt per 10 minutes.
+# Home Wi-Fi (VPN_WATCH_HOME, "skynet 5G" or "skynet"): the VPN goes off when the phone joins it and back on when it
+# leaves for another network (only at those moments: switching it by hand in between is left alone). At home the
+# laptop reaches the phone over Wi-Fi (JollaPhone2026.local), so the tunnel isn't needed there. VPN_WATCH_HOME= : off.
 #   vpn-watch              run (service)
 #   vpn-watch check        one check, print the result
 #   vpn-watch reconnect    reconnect now
 #   vpn-watch status       last result and recent reconnects
+#   vpn-watch where        home / away (is the phone on the home Wi-Fi)
 NAME=${VPN_WATCH_NAME:-Home}          # connman VPN connection name
 PROBE=${VPN_WATCH_PROBE:-10.8.0.1:53}                     # VPN server; only reachable through the tunnel
 STATE=$HOME/.cache/vpn-watch.state
+HOME_WIFI=${VPN_WATCH_HOME-skynet 5G|skynet}                # Wi-Fi names (regex alternatives) of home
+WHERE=$HOME/.cache/vpn-watch.where                         # home | away: where the last check was
 G="gdbus call --system --timeout 40"
 mkdir -p "$HOME/.cache"
 
@@ -26,6 +32,11 @@ online() { $G --dest net.connman --object-path / --method net.connman.Manager.Ge
 probe() {
     t=$(curl -s -m 4 -o /dev/null -w "%{time_connect}" "telnet://$PROBE" </dev/null 2>/dev/null)
     [ -n "$t" ] && [ "$t" != "0.000000" ] && [ "$t" != "0" ]
+}
+# home / away: the phone's network now (connman lists the service in use first)
+where() {
+    $G --dest net.connman --object-path / --method net.connman.Manager.GetServices 2>/dev/null | sed "s/objectpath /\n/g" |
+        grep -E "'State': <'(online|ready)'>" | head -1 | grep -qE "'Name': <'($HOME_WIFI)'>" && echo home || echo away
 }
 note() { echo "$(date +%s) $1" > "$STATE"; }
 LOG=$HOME/.cache/vpn-watch.log                     # the phone user can't read the journal
@@ -49,6 +60,19 @@ check() {       # prints ok / off / offline / reconnected / failed
     p=$(vpnpath); [ -n "$p" ] || { echo "no VPN named $NAME"; return 0; }
     st=$(vpnstate "$p")
     online || { echo "offline"; note "offline"; return 0; }
+    if [ -n "$HOME_WIFI" ]; then                           # home Wi-Fi: off on arrival, on again when leaving
+        w=$(where); prev=$(cat "$WHERE" 2>/dev/null); echo "$w" > "$WHERE"
+        if [ "$w" = home ] && [ "$prev" != home ] && [ "$st" != idle ] && [ "$st" != disconnect ]; then
+            $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect >/dev/null 2>&1
+            log "home Wi-Fi: VPN off"; echo "off (home)"; note "off home"; return 0
+        fi
+        if [ "$w" = away ] && [ "$prev" = home ] && [ "$st" != ready ]; then
+            log "left the home Wi-Fi: VPN on"
+            $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Connect >/dev/null 2>&1
+            i=0; while [ $i -lt 10 ]; do probe && { log "VPN works"; echo ok; note ok; return 0; }; sleep 2; i=$((i + 1)); done
+            st=$(vpnstate "$p")                            # not working yet: the usual checks below
+        fi
+    fi
     case $st in
         ready) ;;
         failure) reconnect "VPN in failure state" && echo reconnected || echo failed; return ;;
@@ -62,10 +86,12 @@ check() {       # prints ok / off / offline / reconnected / failed
 case ${1:-run} in
     check) check; exit ;;
     reconnect) reconnect "by hand"; exit ;;
+    where) where; exit ;;
     status) cat "$STATE" 2>/dev/null | { read -r t r; echo "last check: $r ($(( $(date +%s) - ${t:-0} )) s ago)"; }
+            echo "network: $(cat "$WHERE" 2>/dev/null || echo unknown) (home Wi-Fi: ${HOME_WIFI:-not used})"
             tail -6 "$LOG" 2>/dev/null; exit 0 ;;
     run) ;;
-    *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 
 # service: wake up on network changes (connman Manager signals) or every 2 min
