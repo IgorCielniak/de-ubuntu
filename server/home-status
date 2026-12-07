@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """home-status (server0, every 5 min): one JSON summary of every server check for the laptop's bar,
 served by the proxy as https://status.home.arpa/status.json.
-state: ok | warn | bad. Each check: {"name", "state", "detail"}."""
-import json, subprocess, time
+state: ok | warn | bad. Each check: {"name", "state", "detail"}.
+Changes of a check's state (worse, or back to ok) are also pushed with ntfy; "services" isn't, forge-alert
+already does that for those."""
+import json, os, subprocess, time
 
 def sh(cmd, timeout=60):
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
@@ -41,28 +43,92 @@ elif votes != "2":
 else:
     add("cluster", "ok", "both servers")
 
-# disks: SMART health and space, on both servers
+# disks: SMART health and space, on both servers. The container pool (thin LVM) is overcommitted on server1:
+# containers are promised more than it holds, and when its data OR metadata fills up, every container on it breaks.
 for node, pre in (("server0", ""), ("server1", "ssh -o BatchMode=yes -o ConnectTimeout=10 root@server1 ")):
+    q = lambda c: pre + f"'{c}'" if pre else c
     try:
-        rc, health = sh(pre + "'smartctl -H /dev/nvme0n1'" if pre else "smartctl -H /dev/nvme0n1")
-        rc2, pool = sh(pre + "'lvs --noheadings -o data_percent pve/data'" if pre else "lvs --noheadings -o data_percent pve/data")
-        rc3, root = sh(pre + "'df --output=pcent / | tail -1'" if pre else "df --output=pcent / | tail -1")
+        rc, health = sh(q("smartctl -H /dev/nvme0n1"))
+        rc2, pool = sh(q("lvs --noheadings --separator , -o data_percent,metadata_percent,lv_size --units g --nosuffix pve/data"))
+        rc4, given = sh(q("lvs --noheadings -o lv_size --units g --nosuffix -S pool_lv=data pve"))
+        rc3, root = sh(q("df --output=pcent / | tail -1"))
     except subprocess.TimeoutExpired:
         add(f"{node} disk", "bad", "unreachable"); continue
+    if rc2 != 0:
+        add(f"{node} disk", "bad", "unreachable or no pool: " + pool[:100]); continue
     ok_smart = "PASSED" in health
-    p_pool = float(pool.strip() or 0); p_root = int(root.strip().rstrip("%") or 0)
-    st = "bad" if not ok_smart or p_pool > 90 or p_root > 90 else ("warn" if p_pool > 80 or p_root > 80 else "ok")
-    add(f"{node} disk", st, f"SMART {'ok' if ok_smart else 'FAILING'}, pool {p_pool:.0f}%, system {p_root}%")
+    p_data, p_meta, size = (float(x or 0) for x in pool.strip().split(","))
+    promised = sum(float(x) for x in given.split() if x.replace(".", "").isdigit())
+    p_root = int(root.strip().rstrip("%") or 0)
+    worst = max(p_data, p_meta, p_root)
+    st = "bad" if not ok_smart or worst > 90 else ("warn" if worst > 80 else "ok")
+    add(f"{node} disk", st, f"SMART {'ok' if ok_smart else 'FAILING'}, pool {p_data:.0f}% (metadata {p_meta:.0f}%, "
+        f"{promised:.0f} of {size:.0f} GiB promised), system {p_root}%")
 
-# containers that should run (onboot=1) but don't
-rc, out = sh("for id in $(pct list | awk 'NR>1{print $1}'); do "
-             "  grep -q '^onboot: 1' /etc/pve/lxc/$id.conf 2>/dev/null && "
-             "  [ \"$(pct status $id | awk '{print $2}')\" != running ] && echo \"CT $id ($(pct config $id | sed -n 's/^hostname: //p')) stopped\"; done; true")
-stopped = [l for l in out.splitlines() if l.strip()]
+# memory and load on both servers (containers may use most of a server's memory, e.g. Claude on server1)
+for node in ("server0", "server1"):
+    try:
+        rc, out = sh(f"pvesh get /nodes/{node}/status --output-format json", timeout=30)
+        d = json.loads(out)
+    except (subprocess.TimeoutExpired, ValueError):
+        add(f"{node} load", "bad", "no answer"); continue
+    mem_free = 100 * (1 - d["memory"]["used"] / d["memory"]["total"])
+    swap_used = 100 * d["swap"]["used"] / d["swap"]["total"] if d["swap"]["total"] else 0
+    load15 = float(d["loadavg"][2]); cpus = d["cpuinfo"]["cpus"]
+    st = "bad" if mem_free < 5 else ("warn" if mem_free < 12 or swap_used > 60 or load15 > 2 * cpus else "ok")
+    add(f"{node} load", st, f"memory {mem_free:.0f}% free, swap {swap_used:.0f}% used, load {load15:.1f} on {cpus} CPUs")
+
+# containers that should run (onboot=1) but don't, on both servers (configs are in the cluster file system)
+stopped = []
+try:
+    rc, out = sh("pvesh get /cluster/resources --type vm --output-format json", timeout=30)
+    for g in json.loads(out):
+        if g.get("type") != "lxc" or g.get("status") == "running":
+            continue
+        try:
+            conf = open(f"/etc/pve/nodes/{g['node']}/lxc/{g['vmid']}.conf").read()
+        except OSError:
+            continue
+        if "\nonboot: 1" in "\n" + conf:
+            stopped.append(f"CT {g['vmid']} ({g.get('name', '?')}) on {g['node']} stopped")
+except (subprocess.TimeoutExpired, ValueError):
+    stopped.append("cluster status unreadable")
 add("containers", "bad" if stopped else "ok", "; ".join(stopped) or "all running")
 
 order = {"ok": 0, "warn": 1, "bad": 2}
 state = max((c["state"] for c in checks), key=lambda s: order[s])
+
+# push changes: a check got worse, or is ok again (the first run only records the states)
+LAST = "/var/lib/home-status/last.json"
+try:
+    last = json.load(open(LAST))
+except (OSError, ValueError):
+    last = None
+if last is not None:
+    for c in checks:
+        if c["name"] == "services":
+            continue
+        before = last.get(c["name"], "ok")
+        if before == c["state"]:
+            continue
+        if order[c["state"]] > order[before]:
+            title, prio, tags = f"{c['name']}: {c['state'].upper()}", 4 if c["state"] == "bad" else 3, "warning"
+        else:
+            title, prio, tags = f"{c['name']}: {c['state']} again", 2, "white_check_mark"
+        try:
+            subprocess.run(["/usr/local/sbin/ntfy-send", title, str(prio), tags], input=c["detail"].encode(),
+                           check=True, timeout=30)
+        except (subprocess.SubprocessError, OSError):
+            continue                                    # not recorded: tried again in 5 min
+        last[c["name"]] = c["state"]
+else:
+    last = {}
+for c in checks:                                       # record the rest (unchanged, services, first run)
+    last.setdefault(c["name"], c["state"])
+    if c["name"] == "services" or last[c["name"]] == c["state"]:
+        last[c["name"]] = c["state"]
+os.makedirs(os.path.dirname(LAST), exist_ok=True)
+json.dump(last, open(LAST + ".tmp", "w")); os.replace(LAST + ".tmp", LAST)
 doc = {"state": state, "checked": int(time.time()), "checks": checks}
 tmp = "/run/home-status.json"
 json.dump(doc, open(tmp, "w"), indent=1)
