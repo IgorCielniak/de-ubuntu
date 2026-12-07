@@ -128,7 +128,7 @@ exec 3< "$FIFO"
 fails=0; next=0
 while true; do
     if read -t 120 line <&3; then
-        sleep 8                                            # let the new network settle, then drop the burst
+        sleep 2                                            # let the new network settle, then drop the burst
         while read -t 1 line <&3; do :; done
     fi
     kill -0 $MON 2>/dev/null || { log "monitor stopped, restarting"; exit 1; }   # systemd restarts us
