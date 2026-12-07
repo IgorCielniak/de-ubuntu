@@ -72,9 +72,16 @@ check() {       # prints ok / off / offline / reconnected / failed
     if [ -n "$HOME_WIFI" ]; then                           # home Wi-Fi: off on arrival, on again when leaving
         w=$(where); prev=$(cat "$WHERE" 2>/dev/null); echo "$w" > "$WHERE"
         [ -n "$prev" ] && [ "$w" != "$prev" ] && log "network: $prev → $w"
-        if [ "$w" = home ] && [ "$prev" != home ] && [ "$st" != idle ] && [ "$st" != disconnect ]; then
-            $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect >/dev/null 2>&1
-            log "home Wi-Fi: VPN off"; echo "off (home)"; note "off home"; return 0
+        now=$(date +%s); offat=$(cat "$WHERE.offat" 2>/dev/null || echo 0)
+        if [ "$w" = home ] && [ "$st" != idle ] && [ "$st" != disconnect ]; then
+            # on arrival; or again when the phone itself brings the VPN back within 2 min (it reconnects the VPN after
+            # it switches between the home Wi-Fis, e.g. "skynet" -> "skynet 5G"). Later, switching it on by hand stays on.
+            if [ "$prev" != home ] || [ $((now - offat)) -lt 120 ]; then
+                $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect >/dev/null 2>&1
+                if [ "$prev" != home ]; then log "home Wi-Fi: VPN off"; echo "$now" > "$WHERE.offat"
+                else log "the VPN came back by itself on the home Wi-Fi: off again"; fi
+                echo "off (home)"; note "off home"; return 0
+            fi
         fi
         if [ "$w" = away ] && [ "$prev" = home ] && [ "$st" != ready ]; then
             log "left the home Wi-Fi: VPN on"
