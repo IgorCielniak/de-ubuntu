@@ -45,20 +45,24 @@ PY
     done
 }
 pinger &
-trap 'trap - EXIT TERM INT; kill 0' EXIT TERM INT   # stop the pinger (and its l2ping) with the service
+trap 'trap - EXIT TERM INT; kill 0' EXIT TERM INT   # stop the pinger (and its heartbeat) with the service
 
+# The check runs every second with shell builtins only (no programs started). Whether our own Bluetooth is on
+# (bluetoothctl) only matters at the moment of locking, so it's asked then and not every second.
+exec {nap}<> <(:)                                           # read -t on this fd: sleep without a process
 seen=0
 while true; do
-    now=$(date +%s); last=$(cat "$STAMP" 2>/dev/null || echo 0)
-    if ! bt_on; then
-        seen=0                                              # our Bluetooth is off: can't tell, don't lock
-    elif (( now - last < LOCK_AFTER )); then
+    printf -v now '%(%s)T' -1
+    last=0; read -r last < "$STAMP" 2>/dev/null; [[ $last =~ ^[0-9]+$ ]] || last=0
+    if (( now - last < LOCK_AFTER )); then
         [[ $seen == 0 ]] && logger -t phone-lock "phone in range"
         seen=1
     elif [[ $seen == 1 ]]; then
-        logger -t phone-lock "phone gone for $((now - last)) s: locking"
-        loginctl lock-sessions
+        if bt_on; then
+            logger -t phone-lock "phone gone for $((now - last)) s: locking"
+            loginctl lock-sessions
+        fi                                                  # our Bluetooth is off: can't tell, don't lock
         seen=0                                              # lock once; wait until it's back
     fi
-    sleep 1
+    read -r -t 1 -u "$nap" _
 done

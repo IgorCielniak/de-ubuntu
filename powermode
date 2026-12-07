@@ -26,7 +26,7 @@ BL=/sys/class/backlight/intel_backlight
 STATE=/run/powermode                             # tmpfs: boot-time burst limit + what eco/turbo changed
 MODES=(eco saving balanced performance turbo)
 
-read_f() { cat "$1" 2>/dev/null || echo "?"; }
+read_f() { local v=""; { read -r v < "$1"; } 2>/dev/null || [[ -n $v ]] || { echo "?"; return; }; echo "$v"; }   # builtin read, no cat
 write_all() {  # write_all <value> <file...>
     local val=$1; shift
     for f in "$@"; do [[ -w $f ]] && echo "$val" > "$f" 2>/dev/null || true; done
@@ -42,7 +42,9 @@ current() {
     epp=$(read_f $CPU/cpu0/cpufreq/energy_performance_preference)
     turbo=$(read_f $PSTATE/no_turbo)
     maxp=$(read_f $PSTATE/max_perf_pct)
-    if   [[ $gov == performance && $turbo == 0 && $(read_f $FAN | awk '/^level:/{print $2}') =~ ^(disengaged|full-speed)$ ]]; then echo turbo
+    local fan="" k v
+    [[ -r $FAN ]] && while read -r k v; do [[ $k == level: ]] && { fan=$v; break; }; done < $FAN 2>/dev/null
+    if   [[ $gov == performance && $turbo == 0 && $fan =~ ^(disengaged|full-speed)$ ]]; then echo turbo
     elif [[ $gov == performance && $turbo == 0 ]]; then echo performance
     elif [[ $gov == powersave && $epp == balance_performance && $turbo == 0 && $maxp == 100 ]]; then echo balanced
     elif [[ $gov == powersave && $epp == balance_power && $turbo == 1 && $maxp == 60 ]]; then echo saving
