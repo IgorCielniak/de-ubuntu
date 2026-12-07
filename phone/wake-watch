@@ -1,14 +1,15 @@
 #!/bin/sh
 # wake-watch (phone, user service) — lets the laptop wake the phone's VPN path while the phone sleeps.
 # Keeps a streaming connection to a private ntfy topic (push messages wake a sleeping phone); on "wake" it
-# pings the VPN server, which reopens the path, so the laptop can reach the phone again (phone-wake on the laptop).
+# sends traffic to the VPN server, which reopens the path, so the laptop can reach the phone again (phone-wake on the laptop).
 # Topic: ~/.config/call-watch/wake-topic (random, never shown).
 TOPIC=$(cat "$HOME/.config/call-watch/wake-topic") || exit 1
 while true; do
     curl -sN --max-time 3600 "https://ntfy.sh/$TOPIC/raw" 2>/dev/null | while read -r line; do
         case $line in
             wake*)
-                ping -c2 -W2 10.8.0.1 >/dev/null 2>&1
+                # real traffic through the tunnel (ping needs root on Sailfish): a TCP connect to the VPN server
+                curl -s --connect-timeout 5 -m 5 -o /dev/null telnet://10.8.0.1:53 </dev/null 2>/dev/null
                 logger -t wake-watch "woken by the laptop" ;;
         esac
     done

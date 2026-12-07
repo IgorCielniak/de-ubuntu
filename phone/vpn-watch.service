@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the home VPN working across network changes (vpn-watch)
+
+[Service]
+ExecStart=/home/defaultuser/.local/bin/vpn-watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=post-user-session.target

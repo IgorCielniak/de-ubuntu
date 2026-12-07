@@ -1,0 +1,90 @@
+#!/bin/sh
+# vpn-watch (phone, user service) — keeps the home VPN working across network changes.
+# After switching LTE <-> Wi-Fi, connman sometimes keeps the WireGuard VPN "connected" while nothing gets through
+# any more (until it's toggled by hand). This checks the tunnel after every network change and every 2 minutes:
+# if the VPN is on but the VPN server doesn't answer through it (twice), it reconnects the VPN.
+# A VPN you switched off stays off. Repeated failures back off to one attempt per 10 minutes.
+#   vpn-watch              run (service)
+#   vpn-watch check        one check, print the result
+#   vpn-watch reconnect    reconnect now
+#   vpn-watch status       last result and recent reconnects
+NAME=${VPN_WATCH_NAME:-Home}          # connman VPN connection name
+PROBE=${VPN_WATCH_PROBE:-10.8.0.1:53}                     # VPN server; only reachable through the tunnel
+STATE=$HOME/.cache/vpn-watch.state
+G="gdbus call --system --timeout 40"
+mkdir -p "$HOME/.cache"
+
+vpnpath() {
+    $G --dest net.connman.vpn --object-path / --method net.connman.vpn.Manager.GetConnections 2>/dev/null |
+        sed "s/objectpath /\n/g" | grep "'Name': <'$NAME'>" | head -1 | cut -d"'" -f2
+}
+vpnstate() { $G --dest net.connman.vpn --object-path "$1" --method net.connman.vpn.Connection.GetProperties 2>/dev/null |
+                 sed -n "s/.*'State': <'\([a-z]*\)'>.*/\1/p"; }
+online() { $G --dest net.connman --object-path / --method net.connman.Manager.GetProperties 2>/dev/null |
+               grep -qE "'State': <'(online|ready)'>"; }
+# a TCP connection to the VPN server's DNS port: it connects only if packets get through the tunnel
+probe() {
+    t=$(curl -s -m 4 -o /dev/null -w "%{time_connect}" "telnet://$PROBE" </dev/null 2>/dev/null)
+    [ -n "$t" ] && [ "$t" != "0.000000" ] && [ "$t" != "0" ]
+}
+note() { echo "$(date +%s) $1" > "$STATE"; }
+LOG=$HOME/.cache/vpn-watch.log                     # the phone user can't read the journal
+log() {
+    logger -t vpn-watch "$1"; echo "$1"
+    echo "$(date '+%F %T') $1" >> "$LOG"; [ "$(wc -l < "$LOG")" -gt 100 ] && { tail -50 "$LOG" > "$LOG.t"; mv "$LOG.t" "$LOG"; }
+}
+
+reconnect() {   # $1 = reason
+    p=$(vpnpath); [ -n "$p" ] || { log "no VPN connection named $NAME"; return 1; }
+    log "reconnecting the VPN: $1"
+    $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect >/dev/null 2>&1
+    sleep 2
+    $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Connect >/dev/null 2>&1
+    i=0; while [ $i -lt 10 ]; do probe && { log "VPN works again"; note "ok reconnected ($1)"; return 0; }; sleep 2; i=$((i + 1)); done
+    log "VPN still not working after reconnecting (state: $(vpnstate "$p"))"; note "bad reconnect failed"
+    return 1
+}
+
+check() {       # prints ok / off / offline / reconnected / failed
+    p=$(vpnpath); [ -n "$p" ] || { echo "no VPN named $NAME"; return 0; }
+    st=$(vpnstate "$p")
+    online || { echo "offline"; note "offline"; return 0; }
+    case $st in
+        ready) ;;
+        failure) reconnect "VPN in failure state" && echo reconnected || echo failed; return ;;
+        *) echo "off ($st)"; note "off $st"; return 0 ;;          # switched off by you, or still connecting
+    esac
+    probe && { echo ok; note ok; return 0; }
+    sleep 5; probe && { echo ok; note ok; return 0; }
+    reconnect "no answer through the tunnel" && echo reconnected || echo failed
+}
+
+case ${1:-run} in
+    check) check; exit ;;
+    reconnect) reconnect "by hand"; exit ;;
+    status) cat "$STATE" 2>/dev/null | { read -r t r; echo "last check: $r ($(( $(date +%s) - ${t:-0} )) s ago)"; }
+            tail -6 "$LOG" 2>/dev/null; exit 0 ;;
+    run) ;;
+    *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+
+# service: wake up on network changes (connman Manager signals) or every 2 min
+FIFO=${XDG_RUNTIME_DIR:-/tmp}/vpn-watch.fifo
+rm -f "$FIFO"; mkfifo "$FIFO"
+gdbus monitor --system --dest net.connman --object-path / > "$FIFO" 2>/dev/null &
+MON=$!
+trap 'kill $MON 2>/dev/null; rm -f "$FIFO"; exit 0' TERM INT
+exec 3< "$FIFO"
+fails=0; next=0
+while true; do
+    if read -t 120 line <&3; then
+        sleep 8                                            # let the new network settle, then drop the burst
+        while read -t 1 line <&3; do :; done
+    fi
+    kill -0 $MON 2>/dev/null || { log "monitor stopped, restarting"; exit 1; }   # systemd restarts us
+    [ "$(date +%s)" -lt $next ] && continue                # backing off after failures
+    case $(check) in
+        failed) fails=$((fails + 1)); [ $fails -ge 3 ] && next=$(( $(date +%s) + 600 )) ;;
+        *) fails=0; next=0 ;;
+    esac
+done
