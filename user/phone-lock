@@ -3,9 +3,10 @@
 # Locks once when the phone has not answered for LOCK_AFTER seconds after being seen; never unlocks.
 # Does nothing while the laptop's own Bluetooth is off. Config: /etc/phone-lock.conf (PHONE_BT=AA:BB:..)
 #
-# One continuous l2ping keeps ONE Bluetooth link open and answers every 2 s. (A separate `l2ping -c 1` every
-# few seconds opened and closed a new connection each time whenever nothing else — like Bluetooth audio — held
-# the link, so the phone showed "connected / disconnected" every 3-4 seconds.)
+# Presence check: one open L2CAP channel to the phone's SDP service (the service directory every Bluetooth device
+# runs), with a small directory query every 2 s as the heartbeat. A real channel keeps ONE link up; pings (l2ping)
+# don't: the phone drops a link without channels after a few seconds, so the phone showed "connected /
+# disconnected" (and blueman a notification) every few seconds whenever nothing else held the link.
 . "${PHONE_LOCK_CONF:-/etc/phone-lock.conf}" 2>/dev/null
 [[ -n ${PHONE_BT:-} ]] || { echo "no PHONE_BT in /etc/phone-lock.conf"; exit 1; }
 LOCK_AFTER=${LOCK_AFTER:-10}
@@ -13,13 +14,33 @@ STAMP=${PHONE_LOCK_STAMP:-/run/phone-lock.last}   # time of the last answer
 echo 0 > "$STAMP"
 bt_on() { bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; }
 
-pinger() {  # keeps one l2ping running while our Bluetooth is on; every answer updates STAMP
+pinger() {  # holds the SDP channel while our Bluetooth is on; every answer updates STAMP
     while true; do
-        if bt_on; then
-            stdbuf -oL l2ping -d 2 -t 3 "$PHONE_BT" 2>/dev/null | while read -r line; do
-                case $line in *"bytes from"*) date +%s > "$STAMP" ;; esac
-            done
-        fi
+        bt_on && python3 -I - "$PHONE_BT" "$STAMP" <<'PY'
+import socket, struct, sys, time
+mac, stamp = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+s.settimeout(10)
+try:
+    s.connect((mac, 1))                     # PSM 1 = SDP; fails when the phone is out of range
+except OSError:
+    sys.exit(1)
+s.settimeout(3)
+tid = missed = 0
+while missed < 2:                           # two unanswered heartbeats: drop it and reconnect
+    tid = (tid + 1) & 0xffff
+    try:                                    # ServiceSearchRequest(L2CAP uuid 0x0100, max 1 record)
+        s.send(struct.pack(">BHH", 2, tid, 8) + bytes([0x35, 3, 0x19, 1, 0, 0, 1, 0]))
+        if s.recv(1024)[:1] == b"\x03":
+            with open(stamp, "w") as f:
+                f.write(f"{int(time.time())}\n")
+            missed = 0
+    except socket.timeout:
+        missed += 1
+    except OSError:
+        break                               # link gone
+    time.sleep(2)
+PY
         sleep 5     # phone out of range (connect failed) or the link dropped: try again
     done
 }
