@@ -22,6 +22,8 @@
 #   --dotfiles SRC    another dotfiles source (git URL or a git bundle file); KNOBS_SRC=… / MSGS_SRC=… likewise for knobs / msgs
 #   --from STEP       start at this step (secrets dotfiles lpm phases tools user)
 #   --only STEP       run just this step
+# GitHub allows 60 API requests an hour without a token, and a rebuild's lpm builds use more: without one the
+# tools step waits for the hourly reset when needed. GITHUB_TOKEN=… (any token, no scopes) avoids the waiting.
 set -uo pipefail
 [[ $EUID -ne 0 ]] || { echo "Run as your user (it uses sudo itself)."; exit 1; }
 
@@ -149,9 +151,27 @@ step_tools() {
     # recipes: ~/.config/lpm/builds/github/<owner>/<repo>.toml (dotfiles); everything lands in /usr/local/bin
     # (a native .deb) and ~/.local/bin points at it, because the configs call ~/.local/bin/<tool>
     mkdir -p ~/.local/bin
+    gh_wait() {  # [MIN] without a token: when fewer than MIN (10) GitHub API requests are left this hour, wait for
+        waited=0  # the reset (sets waited=1)
+        [[ -n ${GITHUB_TOKEN:-}${GH_TOKEN:-} ]] && return 0
+        local left reset w
+        read -r left reset < <(curl -fsS -m 10 https://api.github.com/rate_limit 2>/dev/null |
+            python3 -c 'import json,sys; c=json.load(sys.stdin)["resources"]["core"]; print(c["remaining"], c["reset"])' 2>/dev/null) || return 0
+        [[ $left =~ ^[0-9]+$ ]] && (( left < ${1:-10} )) || return 0
+        w=$(( reset - $(date +%s) + 5 )); (( w > 0 )) || return 0
+        say "GitHub: $left API requests left this hour (no GITHUB_TOKEN): waiting $(( w / 60 + 1 )) min for the reset"
+        sleep "$w"; waited=1
+    }
     tool() {  # name, lpm source
         if [[ -x ~/.local/bin/$1 && ! -L ~/.local/bin/$1 ]] || [[ -x /usr/local/bin/$1 ]]; then echo "$1: already there"
-        else lpm build "$2" --native -y || { warn "$1: build failed"; rc=1; return; }; fi
+        else
+            [[ $2 == github:* ]] && gh_wait
+            if ! lpm build "$2" --native -y; then
+                # a GitHub source that failed because the allowance ran out mid-build: wait for the reset, then once more
+                if [[ $2 == github:* ]] && gh_wait 1 && (( waited )); then lpm build "$2" --native -y || { warn "$1: build failed"; rc=1; return; }
+                else warn "$1: build failed"; rc=1; return; fi
+            fi
+        fi
         [[ -x /usr/local/bin/$1 && ! -e ~/.local/bin/$1 ]] && ln -s /usr/local/bin/"$1" ~/.local/bin/"$1"
         return 0
     }
