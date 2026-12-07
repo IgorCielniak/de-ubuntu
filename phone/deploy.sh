@@ -6,8 +6,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-/run/user/$(id -u)/gcr/ssh}
-S=(call-watch wake-watch vpn-watch)
+S=(call-watch wake-watch)
 T=(batt-log)                     # timer-driven: script + .service + .timer
+# vpn-watch runs as a ROOT system service (Sailfish lets only root/Settings switch a VPN): this copies the new version
+# to ~/vpn-watch.new; installing it needs  devel-su sh ~/vpn-watch-root.sh  on the phone
+cat vpn-watch-root.sh | ssh phone 'cat > ~/vpn-watch-root.sh'
+cmp -s vpn-watch <(ssh phone 'cat /usr/local/sbin/vpn-watch 2>/dev/null') ||
+    { ssh phone 'cat > ~/vpn-watch.new' < vpn-watch; echo "vpn-watch   changed: on the phone run  devel-su sh ~/vpn-watch-root.sh"; }
 tar -cf - "${S[@]}" $(printf '%s.service ' "${S[@]}") "${T[@]}" $(printf '%s.service %s.timer ' "${T[@]}" "${T[@]}") | ssh phone '
     set -e; t=$(mktemp -d); tar -xf - -C "$t"; mkdir -p ~/.local/bin ~/.config/systemd/user; changed=""
     for s in '"${S[*]}"'; do
