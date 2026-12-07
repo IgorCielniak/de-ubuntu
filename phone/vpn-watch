@@ -24,6 +24,11 @@ vpnpath() {
     $G --dest net.connman.vpn --object-path / --method net.connman.vpn.Manager.GetConnections 2>/dev/null |
         sed "s/objectpath /\n/g" | grep "'Name': <'$NAME'>" | head -1 | cut -d"'" -f2
 }
+# connect/disconnect go through the main daemon's service object (net.connman.Service): connman-vpnd accepts
+# Connection.Connect/Disconnect only from connmand itself (PermissionDenied for everyone else, root included)
+svc() { echo "/net/connman/service/vpn_${1##*/}"; }
+vpn_on()  { $G --dest net.connman --object-path "$(svc "$1")" --method net.connman.Service.Connect 2>&1 >/dev/null; }
+vpn_off() { $G --dest net.connman --object-path "$(svc "$1")" --method net.connman.Service.Disconnect 2>&1 >/dev/null; }
 vpnstate() { $G --dest net.connman.vpn --object-path "$1" --method net.connman.vpn.Connection.GetProperties 2>/dev/null |
                  sed -n "s/.*'State': <'\([a-z]*\)'>.*/\1/p"; }
 online() { $G --dest net.connman --object-path / --method net.connman.Manager.GetProperties 2>/dev/null |
@@ -51,9 +56,9 @@ log() {
 reconnect() {   # $1 = reason
     p=$(vpnpath); [ -n "$p" ] || { log "no VPN connection named $NAME"; return 1; }
     log "reconnecting the VPN: $1"
-    $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect >/dev/null 2>&1
+    vpn_off "$p" >/dev/null
     sleep 2
-    $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Connect >/dev/null 2>&1
+    err=$(vpn_on "$p"); [ -n "$err" ] && log "connect: ${err##*Error.}"
     i=0; while [ $i -lt 10 ]; do probe && { log "VPN works again"; note "ok reconnected ($1)"; return 0; }; sleep 2; i=$((i + 1)); done
     log "VPN still not working after reconnecting (state: $(vpnstate "$p"))"; note "bad reconnect failed"
     return 1
@@ -77,7 +82,7 @@ check() {       # prints ok / off / offline / reconnected / failed
             # on arrival; or again when the phone itself brings the VPN back within 2 min (it reconnects the VPN after
             # it switches between the home Wi-Fis, e.g. "skynet" -> "skynet 5G"). Later, switching it on by hand stays on.
             if [ "$prev" != home ] || [ $((now - offat)) -lt 120 ]; then
-                err=$($G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect 2>&1 >/dev/null)
+                err=$(vpn_off "$p")
                 [ -n "$err" ] && log "could not switch the VPN off: ${err##*Error.}"
                 if [ "$prev" != home ]; then log "home Wi-Fi: VPN off"; echo "$now" > "$WHERE.offat"
                 else log "the VPN came back by itself on the home Wi-Fi: off again"; fi
@@ -86,8 +91,8 @@ check() {       # prints ok / off / offline / reconnected / failed
         fi
         if [ "$w" = away ] && [ "$prev" = home ] && [ "$st" != ready ]; then
             log "left the home Wi-Fi: VPN on"
-            err=$($G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Connect 2>&1 >/dev/null)
-            [ -n "$err" ] && log "could not switch the VPN on: ${err##*Error.}"   # PermissionDenied: phone/vpn-access.sh
+            err=$(vpn_on "$p")
+            [ -n "$err" ] && log "could not switch the VPN on: ${err##*Error.}"   # PermissionDenied: not running as root (vpn-watch-root.sh)
             i=0; while [ $i -lt 10 ]; do probe && { log "VPN works"; echo ok; note ok; return 0; }; sleep 2; i=$((i + 1)); done
             st=$(vpnstate "$p")                            # not working yet: the usual checks below
         fi
