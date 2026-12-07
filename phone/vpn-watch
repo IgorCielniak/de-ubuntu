@@ -34,9 +34,11 @@ probe() {
     [ -n "$t" ] && [ "$t" != "0.000000" ] && [ "$t" != "0" ]
 }
 # home / away: is a home Wi-Fi connected? (not "the first connected service": while the VPN is on, connman lists
-# the VPN itself first, and the phone would never count as home again)
+# the VPN itself first). One line per service: split before each service path (gdbus writes "objectpath" only before
+# the first one, and BusyBox sed has no \n in replacements, hence the literal newline)
 where() {
-    $G --dest net.connman --object-path / --method net.connman.Manager.GetServices 2>/dev/null | sed "s/objectpath /\n/g" |
+    $G --dest net.connman --object-path / --method net.connman.Manager.GetServices 2>/dev/null | sed "s|'/net/connman/service/|\\
+|g" |
         grep "'Type': <'wifi'>" | grep -E "'State': <'(online|ready)'>" | grep -qE "'Name': <'($HOME_WIFI)'>" && echo home || echo away
 }
 note() { echo "$(date +%s) $1" > "$STATE"; }
