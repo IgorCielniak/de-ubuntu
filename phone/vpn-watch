@@ -77,7 +77,8 @@ check() {       # prints ok / off / offline / reconnected / failed
             # on arrival; or again when the phone itself brings the VPN back within 2 min (it reconnects the VPN after
             # it switches between the home Wi-Fis, e.g. "skynet" -> "skynet 5G"). Later, switching it on by hand stays on.
             if [ "$prev" != home ] || [ $((now - offat)) -lt 120 ]; then
-                $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect >/dev/null 2>&1
+                err=$($G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect 2>&1 >/dev/null)
+                [ -n "$err" ] && log "could not switch the VPN off: ${err##*Error.}"
                 if [ "$prev" != home ]; then log "home Wi-Fi: VPN off"; echo "$now" > "$WHERE.offat"
                 else log "the VPN came back by itself on the home Wi-Fi: off again"; fi
                 echo "off (home)"; note "off home"; return 0
@@ -85,7 +86,8 @@ check() {       # prints ok / off / offline / reconnected / failed
         fi
         if [ "$w" = away ] && [ "$prev" = home ] && [ "$st" != ready ]; then
             log "left the home Wi-Fi: VPN on"
-            $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Connect >/dev/null 2>&1
+            err=$($G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Connect 2>&1 >/dev/null)
+            [ -n "$err" ] && log "could not switch the VPN on: ${err##*Error.}"   # PermissionDenied: phone/vpn-access.sh
             i=0; while [ $i -lt 10 ]; do probe && { log "VPN works"; echo ok; note ok; return 0; }; sleep 2; i=$((i + 1)); done
             st=$(vpnstate "$p")                            # not working yet: the usual checks below
         fi
