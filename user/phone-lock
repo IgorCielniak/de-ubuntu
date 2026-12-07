@@ -31,7 +31,7 @@ RSSI_WINDOW=${RSSI_WINDOW:-5}                      # ... of the last readings (1
 pinger() {  # holds the SDP channel while our Bluetooth is on; STAMP = last moment the phone was known in range
     while true; do
         bt_on && python3 -I - "$PHONE_BT" "$STAMP" "$LSTO_SLOTS" "$RSSI_LOCK" "$RSSI_WEAK" "$RSSI_WINDOW" <<'PY'
-import fcntl, select, socket, struct, subprocess, sys, time
+import fcntl, os, select, socket, struct, subprocess, sys, time
 mac, stamp, lsto, rssi_lock, rssi_weak, rssi_window = sys.argv[1:7]
 use_rssi = rssi_lock != "off"
 rssi_lock = int(rssi_lock) if use_rssi else 0
@@ -41,8 +41,9 @@ def mark(t=None):
     global written
     v = int(time.time()) if t is None else t
     if v != written:                        # the file changes at most once a second (or when the phone goes)
-        with open(stamp, "w") as f:
-            f.write(f"{v}\n")
+        with open(stamp + ".new", "w") as f:  # written aside and renamed over: the lock check never sees it
+            f.write(f"{v}\n")                 # half-written (an empty read would look like "phone gone")
+        os.replace(stamp + ".new", stamp)
         written = v
 readings, gone, good_since = [], False, None
 hci = handle = None
@@ -158,10 +159,11 @@ trap 'trap - EXIT TERM INT; kill 0' EXIT TERM INT   # stop the pinger (and its h
 # The check runs every second with shell builtins only (no programs started). Whether our own Bluetooth is on
 # (bluetoothctl) only matters at the moment of locking, so it's asked then and not every second.
 exec {nap}<> <(:)                                           # read -t on this fd: sleep without a process
-seen=0
+seen=0 last=0
 while true; do
     printf -v now '%(%s)T' -1
-    last=0; read -r last < "$STAMP" 2>/dev/null; [[ $last =~ ^[0-9]+$ ]] || last=0
+    v=; read -r v < "$STAMP" 2>/dev/null                   # unreadable or empty: keep the last value
+    [[ $v =~ ^[0-9]+$ ]] && last=$v
     if (( now - last < LOCK_AFTER )); then
         [[ $seen == 0 ]] && logger -t phone-lock "phone in range"
         seen=1
