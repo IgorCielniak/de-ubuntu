@@ -136,6 +136,8 @@ while True:
         else:
             readings = (readings + [r])[-rssi_window:]
             far = len(readings) == rssi_window and sum(x <= rssi_lock for x in readings) >= rssi_weak
+    if far and not gone:                    # say which readings did it (the log is the only record)
+        subprocess.run(["logger", "-t", "phone-lock", f"weak signal: last readings {readings}"])
     if far:
         gone, good_since = True, None       # weak: gone, and it stays so until the signal has been good for 1 s
     elif gone:                              # (so the lock check can't miss it)
