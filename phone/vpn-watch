@@ -33,10 +33,11 @@ probe() {
     t=$(curl -s -m 4 -o /dev/null -w "%{time_connect}" "telnet://$PROBE" </dev/null 2>/dev/null)
     [ -n "$t" ] && [ "$t" != "0.000000" ] && [ "$t" != "0" ]
 }
-# home / away: the phone's network now (connman lists the service in use first)
+# home / away: is a home Wi-Fi connected? (not "the first connected service": while the VPN is on, connman lists
+# the VPN itself first, and the phone would never count as home again)
 where() {
     $G --dest net.connman --object-path / --method net.connman.Manager.GetServices 2>/dev/null | sed "s/objectpath /\n/g" |
-        grep -E "'State': <'(online|ready)'>" | head -1 | grep -qE "'Name': <'($HOME_WIFI)'>" && echo home || echo away
+        grep "'Type': <'wifi'>" | grep -E "'State': <'(online|ready)'>" | grep -qE "'Name': <'($HOME_WIFI)'>" && echo home || echo away
 }
 note() { echo "$(date +%s) $1" > "$STATE"; }
 LOG=$HOME/.cache/vpn-watch.log                     # the phone user can't read the journal
