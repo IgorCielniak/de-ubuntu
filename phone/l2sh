@@ -1,0 +1,12 @@
+#!/bin/sh
+# l2sh (phone) — a shell in the l2 dev container (CT 107 "claude", 192.168.1.212), in the l2 checkout, inside the
+# tmux session "work" (shared with the laptop's l2sh: survives disconnects). Detach: Ctrl-b d.
+# Works on the home Wi-Fi, and elsewhere while the phone's VPN is on (it carries 192.168.1.0/24).
+#   l2sh            the shell
+#   l2sh CMD...     run one command in the checkout instead (no tmux)
+D='~/programming/IgorCielniak/l2'
+if [ $# -gt 0 ]; then
+    c=""; for a in "$@"; do c="$c '$(printf %s "$a" | sed "s/'/'\\\\''/g")'"; done   # quote each argument
+    exec ssh -t ai "cd $D &&$c"
+fi
+exec ssh -t ai "tmux new-session -A -s work -c $D"

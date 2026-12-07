@@ -1,0 +1,4 @@
+#!/bin/sh
+# l2claude (phone) — attach to the persistent Claude Code session on l2 in the dev container (tmux session "claude",
+# kept running there by the user service claude-l2). Detach and leave it working: Ctrl-b d.
+exec ssh -t ai 'tmux has-session -t claude 2>/dev/null || { systemctl --user start claude-l2; sleep 1; }; exec tmux attach -t claude'
