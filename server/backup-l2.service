@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up the l2 dev container (CT 107) home to restic (server0)
+OnFailure=notify-failure@%n.service
+After=pve-cluster.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/backup-l2
+Nice=10
+IOSchedulingClass=idle

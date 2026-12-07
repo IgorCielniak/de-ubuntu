@@ -1,0 +1,18 @@
+#!/bin/bash
+# every 6 h (server0): the l2 dev container (CT 107 "claude" on server1) -> restic repo "server0" (CT 100), tag l2.
+# Backs up /home/igor there: the l2 checkout with uncommitted work, notes, agent worktrees, Claude's history and
+# memory. Left out: build output, venvs, caches, Claude's program files and its login (log in again after a restore).
+# Restore: restic -r … snapshots --tag l2; restic dump <id> l2-home.tar | tar -C /home -x   (inside the container)
+set -euo pipefail
+export RESTIC_REPOSITORY=rest:http://192.168.1.205:8000/server0/ RESTIC_REST_USERNAME=server0
+export RESTIC_REST_PASSWORD="$(cat /etc/restic-host/http.pass)" RESTIC_PASSWORD_FILE=/etc/restic-host/repo.pass
+export RESTIC_CACHE_DIR=/var/cache/restic
+node=$(pvesh get /cluster/resources --type vm --output-format json | python3 -c \
+    'import json,sys; print(next(g["node"] for g in json.load(sys.stdin) if g["vmid"] == 107))')
+run() { if [[ $node == "$(hostname)" ]]; then bash -c "$1"; else ssh -o BatchMode=yes -o ConnectTimeout=20 "root@$node" "$1"; fi; }
+run "pct exec 107 -- tar -C /home -cf - \
+    --exclude=igor/programming/IgorCielniak/l2/build --exclude='igor/programming/IgorCielniak/l2/.claude/worktrees/*/build' \
+    --exclude=.venv --exclude=__pycache__ --exclude=.pytest_cache --exclude=igor/.cache --exclude=igor/.npm \
+    --exclude=igor/.local/share/claude/versions --exclude=igor/.claude/.credentials.json igor" | \
+    restic backup --stdin --stdin-filename l2-home.tar --host server0 --tag l2 --quiet
+echo "backup ok (CT 107 on $node)"
