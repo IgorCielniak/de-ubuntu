@@ -11,11 +11,11 @@
 # (measured: that was ~40 % of its wakeups while locked). Once a minute a small directory query still checks that
 # the phone really answers.
 # In range isn't the same as nearby (Bluetooth still reaches downstairs), so the signal strength the laptop's own
-# Bluetooth chip measures on that link (RSSI, read locally: the phone isn't woken) counts too: 0 = strong (at the
-# desk), about -8 a few metres away, -11..-24 one floor down. Read every second; when it stays at RSSI_LOCK or weaker
-# for RSSI_SECONDS (default -1, 0 s: as soon as 2 of the last 3 readings are weak; one stray value doesn't count), the phone counts as gone and the
-# screen locks at once: someone running off with the phone locks the laptop about 3 s after the signal drops.
-# RSSI_LOCK=off in /etc/phone-lock.conf turns that off (then only leaving Bluetooth range locks).
+# Bluetooth chip measures on that link (RSSI, read straight from the chip: nothing is sent to the phone) counts too.
+# 0 = the chip's "ideal range" (the phone raises its power to stay there, so 0 covers the first few metres); it goes
+# negative once the phone is further away. Read 10 times a second; when RSSI_WEAK of the last RSSI_WINDOW readings
+# are at RSSI_LOCK or weaker (4 of 5 = half a second, so a stray value doesn't count), the phone counts as gone and
+# the screen locks at once. RSSI_LOCK=off in /etc/phone-lock.conf turns that off (then only leaving range locks).
 . "${PHONE_LOCK_CONF:-/etc/phone-lock.conf}" 2>/dev/null
 [[ -n ${PHONE_BT:-} ]] || { echo "no PHONE_BT in /etc/phone-lock.conf"; exit 1; }
 LOCK_AFTER=${LOCK_AFTER:-10}
@@ -25,28 +25,68 @@ bt_on() { bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; }
 
 LSTO_SLOTS=${LSTO_SLOTS:-4800}                     # link supervision timeout in 0.625 ms slots: 4800 = 3 s
 RSSI_LOCK=${RSSI_LOCK:--1}                         # "far": signal at or below this (off = don't use the signal)
-RSSI_SECONDS=${RSSI_SECONDS:-0}                    # ... for this long (0: 2 of the last 3 readings weak)
+RSSI_WEAK=${RSSI_WEAK:-4}                          # ... in this many
+RSSI_WINDOW=${RSSI_WINDOW:-5}                      # ... of the last readings (10 a second)
 
 pinger() {  # holds the SDP channel while our Bluetooth is on; STAMP = last moment the phone was known in range
     while true; do
-        bt_on && python3 -I - "$PHONE_BT" "$STAMP" "$LSTO_SLOTS" "$RSSI_LOCK" "$RSSI_SECONDS" <<'PY'
-import re, select, socket, struct, subprocess, sys, time
-mac, stamp, lsto, rssi_lock, rssi_secs = sys.argv[1:6]
+        bt_on && python3 -I - "$PHONE_BT" "$STAMP" "$LSTO_SLOTS" "$RSSI_LOCK" "$RSSI_WEAK" "$RSSI_WINDOW" <<'PY'
+import fcntl, select, socket, struct, subprocess, sys, time
+mac, stamp, lsto, rssi_lock, rssi_weak, rssi_window = sys.argv[1:7]
 use_rssi = rssi_lock != "off"
 rssi_lock = int(rssi_lock) if use_rssi else 0
-rssi_secs = float(rssi_secs)
+rssi_weak, rssi_window = int(rssi_weak), int(rssi_window)
+written = None
 def mark(t=None):
-    with open(stamp, "w") as f:
-        f.write(f"{int(time.time()) if t is None else t}\n")
-readings, far_since, gone, good = [], None, False, 0
-def rssi():
-    """signal strength of the link as the laptop's controller sees it (None if it can't be read)"""
+    global written
+    v = int(time.time()) if t is None else t
+    if v != written:                        # the file changes at most once a second (or when the phone goes)
+        with open(stamp, "w") as f:
+            f.write(f"{v}\n")
+        written = v
+readings, gone, good_since = [], False, None
+hci = handle = None
+def hci_open():
+    """raw socket to the laptop's Bluetooth chip, and the phone link's handle on it"""
+    global hci, handle
     try:
-        out = subprocess.run(["hcitool", "rssi", mac], capture_output=True, text=True, timeout=3).stdout
-    except (OSError, subprocess.TimeoutExpired):
+        h = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+        h.bind((0,))
+        req = bytearray(bytes(reversed(bytes.fromhex(mac.replace(":", "")))) + bytes([1]) + bytes(16))
+        fcntl.ioctl(h.fileno(), 0x800448d5, req)        # HCIGETCONNINFO (ACL link)
+        handle = struct.unpack_from("<H", req, 8)[0]
+        h.setsockopt(0, 2, struct.pack("<IIIHxx", 1 << 4, 1 << 14, 0, 0))   # HCI_FILTER: Command Complete only
+        h.setblocking(False)
+        hci = h
+    except OSError:
+        hci = None
+def rssi():
+    """signal strength of the link as the laptop's chip sees it, None if it can't be read. Every program reading
+    it gets every answer, so stale answers are dropped first and the next one for our link is taken."""
+    if hci is None:
         return None
-    m = re.search(r"RSSI return value: (-?\d+)", out)
-    return int(m.group(1)) if m else None
+    try:
+        while True:
+            hci.recv(64)
+    except BlockingIOError:
+        pass
+    except OSError:
+        return None
+    try:
+        hci.send(struct.pack("<BHBH", 1, 0x1405, 2, handle))   # HCI Read RSSI
+    except OSError:
+        return None
+    end = time.monotonic() + 0.2
+    while (left := end - time.monotonic()) > 0:
+        if not select.select([hci], [], [], left)[0]:
+            break
+        try:
+            pk = hci.recv(64)
+        except OSError:
+            return None
+        if len(pk) >= 10 and pk[1] == 0x0E and pk[4:6] == b"\x05\x14" and struct.unpack_from("<H", pk, 7)[0] == handle:
+            return None if pk[6] else struct.unpack_from("<b", pk, 9)[0]
+    return None
 s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
 s.settimeout(10)
 try:
@@ -56,13 +96,15 @@ except OSError:
 # notice a lost link after 3 s instead of 20 (best effort: if it fails, the minute check below still catches it)
 subprocess.run(["hcitool", "lst", mac, lsto], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
 mark()
+if use_rssi:
+    hci_open()
 p = select.poll()
 p.register(s, select.POLLIN | select.POLLERR | select.POLLHUP)
 tid = missed = 0
 asked = None                                # when the outstanding directory query was sent
 next_query = time.monotonic() + 60
 while True:
-    for fd, ev in p.poll(1000):             # once a second (all local: nothing is sent to the phone)
+    for fd, ev in p.poll(100):              # 10 times a second (all local: nothing is sent to the phone)
         if ev & (select.POLLERR | select.POLLHUP):
             sys.exit(0)                     # link lost (out of range): reconnect loop
         try:
@@ -89,23 +131,22 @@ while True:
     if use_rssi:
         r = rssi()
         if r is None:                       # can't tell: judge by the link alone
-            readings, far_since = [], None
+            readings = []
         else:
-            readings = (readings + [r])[-3:]
-            if len(readings) == 3 and sorted(readings)[1] <= rssi_lock:
-                far_since = far_since or now
-                far = now - far_since >= rssi_secs
-            else:
-                far_since = None
+            readings = (readings + [r])[-rssi_window:]
+            far = len(readings) == rssi_window and sum(x <= rssi_lock for x in readings) >= rssi_weak
     if far:
-        gone, good = True, 0                # weak signal for long enough: gone, and it stays so until the
-    elif gone:                              # signal is good for 3 readings in a row (the lock check runs once a
-        good = good + 1 if use_rssi and readings and readings[-1] > rssi_lock else 0   # second: it can't miss it)
-        if good >= 3:
-            gone = False
+        gone, good_since = True, None       # weak: gone, and it stays so until the signal has been good for 1 s
+    elif gone:                              # (so the lock check can't miss it)
+        if readings and readings[-1] > rssi_lock:
+            good_since = good_since or now
+            if now - good_since >= 1:
+                gone = False
+        else:
+            good_since = None
     if gone:
         mark(0)                             # the screen locks now
-    elif missed == 0 and far_since is None:
+    elif missed == 0 and not (readings and readings[-1] <= rssi_lock):
         mark()                              # link up, answering, signal fine: nearby
 PY
         sleep 2     # phone out of range (connect failed) or the link dropped: try again
@@ -132,5 +173,5 @@ while true; do
         fi                                                  # our Bluetooth is off: can't tell, don't lock
         seen=0                                              # lock once; wait until it's back
     fi
-    read -r -t 0.25 -u "$nap" _                             # builtins only: checking 4x a second costs nothing
+    read -r -t 0.1 -u "$nap" _                              # builtins only: checking 10x a second costs nothing
 done
