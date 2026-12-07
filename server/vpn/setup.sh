@@ -45,6 +45,8 @@ address=/home.arpa/192.168.1.211
 host-record=vpn.home.arpa,192.168.1.209
 host-record=server0.home.arpa,192.168.1.204
 host-record=server1.home.arpa,192.168.1.42
+# the laptop: keep its address fixed for its Wi-Fi MAC on the router (UniFi: fixed IP)
+host-record=x280.home.arpa,192.168.1.70
 DNS
 systemctl enable --now wg-quick@wg0 >/dev/null 2>&1; systemctl restart wg-quick@wg0
 systemctl restart dnsmasq
