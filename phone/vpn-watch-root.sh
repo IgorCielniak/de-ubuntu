@@ -17,8 +17,9 @@ if [ -e "$F.orig" ]; then cat "$F.orig" > "$F" && rm -f "$F.orig" && systemctl r
 r=$(gdbus call --system --timeout 20 --dest net.connman --object-path "$S" --method net.connman.Service.Disconnect 2>&1)
 case $r in *PermissionDenied*) echo "2. root is refused too ($r): stopped, nothing installed"; exit 1 ;; esac
 echo "2. root may switch the VPN (${r:-ok})"
-SRC=$U/vpn-watch.new; [ -f "$SRC" ] || SRC=$U/.local/bin/vpn-watch
-install -o root -g root -m 755 "$SRC" /usr/local/sbin/vpn-watch
+SRC=$U/vpn-watch.new
+[ -f "$SRC" ] || { [ -x /usr/local/sbin/vpn-watch ] && echo "3. no new vpn-watch to install (deploy.sh copies it to $SRC)"; exit 0; }
+install -o root -g root -m 755 "$SRC" /usr/local/sbin/vpn-watch && rm -f "$SRC"
 cat > /etc/systemd/system/vpn-watch.service <<'U'
 [Unit]
 Description=Home VPN: off on the home Wi-Fi, on elsewhere, reconnect when stuck (vpn-watch)
@@ -33,6 +34,5 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 U
-systemctl daemon-reload && systemctl enable --now vpn-watch.service >/dev/null 2>&1
+systemctl daemon-reload && systemctl enable vpn-watch.service >/dev/null 2>&1 && systemctl restart vpn-watch.service
 echo "3. vpn-watch now runs as root: $(systemctl is-active vpn-watch.service)"
-echo "   (the old user service is switched off from the laptop)"
