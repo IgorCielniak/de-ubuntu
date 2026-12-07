@@ -59,9 +59,16 @@ reconnect() {   # $1 = reason
 check() {       # prints ok / off / offline / reconnected / failed
     p=$(vpnpath); [ -n "$p" ] || { echo "no VPN named $NAME"; return 0; }
     st=$(vpnstate "$p")
-    online || { echo "offline"; note "offline"; return 0; }
+    if ! online; then                                      # no network at all (Wi-Fi off and no mobile data):
+        [ "$(cat "$WHERE" 2>/dev/null)" = home ] && [ ! -e "$WHERE.offline" ] && {   # nothing to do until one appears
+            log "offline (no Wi-Fi, no mobile data): the VPN comes on once the phone is online away from home"
+            : > "$WHERE.offline"; }
+        echo "offline"; note "offline"; return 0
+    fi
+    rm -f "$WHERE.offline"
     if [ -n "$HOME_WIFI" ]; then                           # home Wi-Fi: off on arrival, on again when leaving
         w=$(where); prev=$(cat "$WHERE" 2>/dev/null); echo "$w" > "$WHERE"
+        [ -n "$prev" ] && [ "$w" != "$prev" ] && log "network: $prev → $w"
         if [ "$w" = home ] && [ "$prev" != home ] && [ "$st" != idle ] && [ "$st" != disconnect ]; then
             $G --dest net.connman.vpn --object-path "$p" --method net.connman.vpn.Connection.Disconnect >/dev/null 2>&1
             log "home Wi-Fi: VPN off"; echo "off (home)"; note "off home"; return 0
