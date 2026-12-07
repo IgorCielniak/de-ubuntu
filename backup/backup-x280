@@ -1,8 +1,9 @@
 #!/bin/bash
-# backup-x280 run [--now] | test | status — whole-system restic backup to the home server
+# backup-x280 run [--now] | test | verify [--now] | status — whole-system restic backup to the home server
 #   run         automatic run (timer): skipped on metered connections (LTE, phone hotspot)
 #   run --now   manual run (bar click): runs on any connection
 #   test        connect and open the repository, back up nothing
+#   verify      monthly restore test: repository check + 20 random unchanged files restored and compared
 # Reaches the append-only rest-server through an SSH tunnel (the key may only forward to it):
 # over the LAN when at home (recognised by the server's pinned SSH host key), else the public port.
 set -uo pipefail
@@ -20,7 +21,7 @@ status() {
 cmd=${1:-run}; now=no; [[ ${2:-} == --now ]] && now=yes
 case $cmd in
     status) status; exit 0 ;;
-    run|test) ;;
+    run|test|verify) ;;
     *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
 [[ $EUID -eq 0 ]] || { echo "run as root"; exit 1; }
@@ -29,14 +30,23 @@ BACKUP_ON_METERED=${BACKUP_ON_METERED:-no}
 
 mkdir -p $STATE; chmod 755 $STATE
 last=0; [[ -r $STATE/status ]] && . $STATE/status
-setstate() { [[ $cmd == test ]] && return; printf 'st=%s\nlast=%s\nmsg=%q\nsince=%s\n' "$1" "$last" "${2:-}" "$(date +%s)" > $STATE/status.new; mv $STATE/status.new $STATE/status; }
-notify() {  # tell the logged-in user (failures only)
+setstate() { [[ $cmd == run ]] || return; printf 'st=%s\nlast=%s\nmsg=%q\nsince=%s\n' "$1" "$last" "${2:-}" "$(date +%s)" > $STATE/status.new; mv $STATE/status.new $STATE/status; }
+notify() {  # tell the logged-in user (failures only); $2: title
     local u uid; u=$(loginctl list-sessions --no-legend 2>/dev/null | awk '$3!="root"{print $3; exit}'); [[ -z $u ]] && return
     uid=$(id -u "$u")
     runuser -u "$u" -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-        notify-send -u critical -a backup -i dialog-error "Backup failed" "$1" 2>/dev/null || true
+        notify-send -u critical -a backup -i dialog-error "${2:-Backup failed}" "$1" 2>/dev/null || true
 }
-fail() { setstate failed "$1"; echo "FAILED: $1" >&2; [[ $cmd == run ]] && notify "$1"; exit 1; }
+fail() {
+    setstate failed "$1"; echo "FAILED: $1" >&2
+    [[ $cmd == run ]] && notify "$1"
+    [[ $cmd == verify ]] && { verdict false "$1" 0 0; notify "$1" "Backup restore test failed"; }
+    exit 1
+}
+verdict() {  # verify result for the health report / knobs (world-readable, no secrets): ok msg checked mismatches
+    printf '{"time":%s,"ok":%s,"msg":"%s","checked":%s,"mismatches":%s}\n' "$(date +%s)" "$1" "${2//\"/\'}" "$3" "$4" > $STATE/verify.json.new
+    chmod 644 $STATE/verify.json.new; mv $STATE/verify.json.new $STATE/verify.json
+}
 trap 'setstate failed "interrupted (shutdown?), continues with the next run"; exit 1' TERM INT
 
 # metered = NetworkManager says so (phone hotspot marked metered, LTE profile) or a mobile-broadband route
@@ -46,6 +56,9 @@ metered() {
     [[ $dev == ww* ]] && return 0
     [[ $(nmcli -g GENERAL.METERED device show "$dev" 2>/dev/null) == yes* ]]
 }
+if [[ $cmd == verify && $now == no ]] && metered; then
+    echo "skipped: metered connection (verify downloads data; use --now)"; exit 0
+fi
 if [[ $cmd == run && $now == no && $BACKUP_ON_METERED != yes ]] && metered; then
     setstate skipped "metered connection (LTE / phone hotspot); click the bar item to back up anyway"
     echo "skipped: metered connection"; exit 0
@@ -71,7 +84,7 @@ tunnel_once() {  # one connection attempt per endpoint; returns when the connect
 : > $STATE/ssh.err
 ( while true; do tunnel_once; sleep 5; done ) &
 LOOP=$!
-trap 'kill $LOOP 2>/dev/null; pkill -P $LOOP 2>/dev/null; pkill -f "ssh -i $CONF/ssh_key" 2>/dev/null' EXIT
+trap 'kill $LOOP 2>/dev/null; pkill -P $LOOP 2>/dev/null; pkill -f "ssh -i $CONF/ssh_key" 2>/dev/null; [[ -n ${VTMP:-} ]] && rm -rf "$VTMP"' EXIT
 for _ in $(seq 120); do port_open && break; sleep 1; done
 port_open || fail "server not reachable ($(tail -1 $STATE/ssh.err 2>/dev/null))"
 VIA=$(cat $STATE/via 2>/dev/null)
@@ -84,6 +97,46 @@ export RESTIC_PASSWORD_FILE=$CONF/repo.pass RESTIC_CACHE_DIR=/var/cache/restic
 if [[ $cmd == test ]]; then
     restic cat config >/dev/null 2>$STATE/restic.err || fail "repository: $(tail -1 $STATE/restic.err)"
     echo "repository OK ($(restic snapshots --json 2>/dev/null | grep -o '"short_id"' | wc -l) snapshots)"
+    exit 0
+fi
+
+if [[ $cmd == verify ]]; then
+    # 1. repository structure (indexes, snapshots, pack headers; no full data download)
+    restic --no-lock check >$STATE/verify-check.log 2>&1 || fail "restic check: $(grep -v '^$' $STATE/verify-check.log | tail -1)"
+    # 2. restore a random sample of files that did not change since the latest snapshot and compare them
+    snap=$(restic --no-lock snapshots --host x280 --latest 1 --json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s[-1]["short_id"] if s else "")')
+    [[ -n $snap ]] || fail "no snapshot found"
+    tmp=$(mktemp -d /var/tmp/backup-verify.XXXXXX); VTMP=$tmp        # removed by the EXIT trap (with the tunnel)
+    restic --no-lock ls --json "$snap" /home /etc 2>/dev/null | python3 -c '
+import json, os, random, re, sys
+from datetime import datetime
+pick, n = [], 0
+for line in sys.stdin:
+    try: e = json.loads(line)
+    except ValueError: continue
+    if e.get("type") != "file" or not (1024 <= e.get("size", 0) <= 20 * 2**20): continue
+    p = e["path"]
+    if "/.cache/" in p or "/.local/share/Trash/" in p: continue
+    try: st = os.stat(p)
+    except OSError: continue
+    try: mt = datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", e["mtime"])).timestamp()   # ns -> µs
+    except ValueError: continue
+    if st.st_size != e["size"] or abs(st.st_mtime - mt) > 1: continue
+    n += 1
+    if len(pick) < 20: pick.append(p)
+    elif random.random() < 20 / n: pick[random.randrange(20)] = p
+print("\n".join(pick))' > "$tmp/files"
+    [[ -s $tmp/files ]] || fail "found no unchanged files to compare"
+    inc=(); while read -r f; do inc+=(--include "$f"); done < "$tmp/files"
+    restic --no-lock restore "$snap" --target "$tmp/r" "${inc[@]}" >/dev/null 2>$STATE/restic.err || fail "restore: $(tail -1 $STATE/restic.err)"
+    bad=0; total=0
+    while read -r f; do
+        total=$((total + 1))
+        cmp -s "$f" "$tmp/r$f" || { bad=$((bad + 1)); echo "MISMATCH: $f"; }
+    done < "$tmp/files"
+    (( bad == 0 )) || fail "$bad of $total restored files differ from the originals"
+    verdict true "structure ok; $total random files restored from $snap and identical" "$total" 0
+    echo "verify ok: structure ok, $total files restored and identical (snapshot $snap, via $VIA)"
     exit 0
 fi
 

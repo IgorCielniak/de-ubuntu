@@ -33,7 +33,7 @@ YES=0 SKIP_SECRETS=0 FROM=secrets ONLY=""
 STEPS=(secrets dotfiles lpm phases tools user)
 # lpm's release key (also in lpm's own install.sh and self-update); the downloaded installer must carry it
 LPM_PUBKEY='MCowBQYDK2VwAyEAmqpSVsvGhe4pgZmeWLLT2Vv3HlDFlVKoWgZseTCIAD4='
-SYSTEM_PHASES=(01 02 03 04 06 07 08 09 10 11 12 13 14 15 16 18 19)     # 05 (fingerprint/TPM) and 17 (phone) are hands-on
+SYSTEM_PHASES=(01 02 03 04 06 07 08 09 10 11 12 13 14 15 16 18 19 20)     # 05 (fingerprint/TPM) and 17 (phone) are hands-on
 DECLINE='fingerprint|[Ee]nroll|template|finger|TPM|first backup|Saved it|delete the setup copies'
 
 while [[ $# -gt 0 ]]; do

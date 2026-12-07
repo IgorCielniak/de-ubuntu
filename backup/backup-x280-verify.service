@@ -1,0 +1,11 @@
+[Unit]
+Description=Backup restore test: repository check + random files restored and compared
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/usr/local/sbin/backup-x280 verify
+TimeoutStartSec=2h

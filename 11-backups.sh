@@ -22,7 +22,7 @@ fi
 install -m 644 "$B/excludes" "$B/known_hosts" /etc/restic/
 install -m 644 "$B/backup.conf" /etc/restic/backup.conf
 install -m 755 "$B/backup-x280" /usr/local/sbin/backup-x280
-install -m 644 "$B/backup-x280.service" "$B/backup-x280-now.service" "$B/backup-x280.timer" /etc/systemd/system/
+install -m 644 "$B/backup-x280.service" "$B/backup-x280-now.service" "$B/backup-x280.timer" "$B/backup-x280-verify.service" "$B/backup-x280-verify.timer" /etc/systemd/system/
 install -d -m 755 /var/lib/backup-x280 /var/cache/restic
 
 # the bar button may start a manual backup without a password (exactly this command)
@@ -31,7 +31,7 @@ chmod 440 /etc/sudoers.d/backup-x280.new
 visudo -cqf /etc/sudoers.d/backup-x280.new && mv /etc/sudoers.d/backup-x280.new /etc/sudoers.d/backup-x280
 
 systemctl daemon-reload
-systemctl enable --now backup-x280.timer
+systemctl enable --now backup-x280.timer backup-x280-verify.timer
 systemctl list-timers backup-x280.timer --no-pager | sed -n 2p
 
 # check the repository is reachable (same connection logic as the backups)
