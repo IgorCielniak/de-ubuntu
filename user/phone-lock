@@ -13,7 +13,7 @@
 # In range isn't the same as nearby (Bluetooth still reaches downstairs), so the signal strength the laptop's own
 # Bluetooth chip measures on that link (RSSI, read locally: the phone isn't woken) counts too: 0 = strong (at the
 # desk), about -8 a few metres away, -11..-24 one floor down. Read every second; when it stays at RSSI_LOCK or weaker
-# for RSSI_SECONDS (default -3 for 2 s; 2 of the last 3 readings, so one stray value doesn't count), the phone counts as gone and the
+# for RSSI_SECONDS (default -1 for 2 s; 2 of the last 3 readings, so one stray value doesn't count), the phone counts as gone and the
 # screen locks at once: someone running off with the phone locks the laptop about 3 s after the signal drops.
 # RSSI_LOCK=off in /etc/phone-lock.conf turns that off (then only leaving Bluetooth range locks).
 . "${PHONE_LOCK_CONF:-/etc/phone-lock.conf}" 2>/dev/null
@@ -24,7 +24,7 @@ echo 0 > "$STAMP"
 bt_on() { bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; }
 
 LSTO_SLOTS=${LSTO_SLOTS:-4800}                     # link supervision timeout in 0.625 ms slots: 4800 = 3 s
-RSSI_LOCK=${RSSI_LOCK:--3}                         # "far": signal at or below this (off = don't use the signal)
+RSSI_LOCK=${RSSI_LOCK:--1}                         # "far": signal at or below this (off = don't use the signal)
 RSSI_SECONDS=${RSSI_SECONDS:-2}                    # ... for this long (plus up to 1 s to notice)
 
 pinger() {  # holds the SDP channel while our Bluetooth is on; STAMP = last moment the phone was known in range
