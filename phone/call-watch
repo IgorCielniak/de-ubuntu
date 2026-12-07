@@ -5,7 +5,8 @@
 #   call-watch test     send a test ring to the laptop
 # Laptop side: ~/.local/bin/phone-ring-listener (port 1763). Shared secret: ~/.config/call-watch/secret.
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/dbus/user_bus_socket
-LAPTOP=${LAPTOP:-10.8.0.2}          # the laptop's home-VPN address
+LAPTOP=${LAPTOP:-10.8.0.2}          # the laptop's home-VPN address (away from home)
+LAPTOP_MDNS=${LAPTOP_MDNS:-igor-ThinkPad-X280.local}   # its name on the home Wi-Fi, where its VPN is off
 SECRET=$(cat "$HOME/.config/call-watch/secret") || exit 1
 M=org.nemomobile.voicecall.VoiceCallManager; C=org.nemomobile.voicecall.VoiceCall
 call() { gdbus call --session --dest org.nemomobile.voicecall --object-path "$@" 2>/dev/null; }
@@ -21,13 +22,45 @@ incoming() {
     done
     return 1
 }
-send() {   # $1: number
+lan_laptop() {   # the laptop's address on the local network by multicast DNS (this phone has no .local lookup)
+    python3 -I - "$LAPTOP_MDNS" 1.5 2>/dev/null <<'PY'
+import socket, struct, sys, time
+name = sys.argv[1].rstrip("."); to = float(sys.argv[2])
+q = struct.pack(">HHHHHH", 0, 0, 1, 0, 0, 0) + b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">HH", 1, 0x8001)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(0.3)
+s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+def skip(d, i):
+    while True:
+        l = d[i]
+        if l == 0: return i + 1
+        if l & 0xC0 == 0xC0: return i + 2
+        i += 1 + l
+end = time.time() + to
+while time.time() < end:
+    try: s.sendto(q, ("224.0.0.251", 5353))
+    except OSError: break
+    try: d, _ = s.recvfrom(4096)
+    except socket.timeout: continue
+    try:
+        qd, an = struct.unpack(">HH", d[4:8]); i = 12
+        for _ in range(qd): i = skip(d, i) + 4
+        for _ in range(an):
+            i = skip(d, i); t, c, ttl, l = struct.unpack(">HHIH", d[i:i + 10]); i += 10
+            if t == 1 and l == 4: print(socket.inet_ntoa(d[i:i + 4])); sys.exit(0)
+            i += l
+    except (struct.error, IndexError): pass
+PY
+}
+send() {   # $1: number. Over the VPN and, at the same time, on the home Wi-Fi (the laptop drops repeats)
     ping -c1 -W2 10.8.0.1 >/dev/null 2>&1 &                       # wakes the VPN path (reaches the server)
     ts=$(date +%s)
     mac=$(printf '%s' "$SECRET|ring|$1|$ts" | sha256sum | cut -c1-32)
     n=$(printf '%s' "$1" | sed 's/%/%25/g; s/+/%2B/g; s/ /%20/g; s/&/%26/g; s/#/%23/g')
-    curl -s -m 4 --retry 4 --retry-delay 1 --retry-all-errors \
-        "http://$LAPTOP:1763/ring?n=$n&t=$ts&m=$mac" >/dev/null 2>&1
+    q="ring?n=$n&t=$ts&m=$mac"
+    ( lan=$(lan_laptop) && [ -n "$lan" ] && curl -s -m 4 --retry 3 --retry-delay 1 --retry-all-errors \
+          "http://$lan:1763/$q" >/dev/null 2>&1 ) &
+    curl -s -m 4 --retry 4 --retry-delay 1 --retry-all-errors "http://$LAPTOP:1763/$q" >/dev/null 2>&1
+    wait
 }
 if [ "${1:-}" = test ]; then send "TEST call-watch"; echo "sent (rc=$?)"; exit 0; fi
 
