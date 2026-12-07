@@ -1,0 +1,106 @@
+#!/bin/bash
+# phone-lockctl — view and change phone-lock (the screen lock when the phone goes away). Installed by phase 17 as
+# /usr/local/sbin/phone-lockctl with a sudoers rule, so `sudo -n phone-lockctl …` works without a password
+# (knobs uses it). Only phone-lock's own settings can be changed, each checked against its allowed values.
+#   phone-lockctl get                    every setting: KEY VALUE default|set, then state lines (no root needed)
+#   phone-lockctl set KEY=VALUE …        change settings and restart phone-lock
+#   phone-lockctl unset KEY …            back to the default
+#   phone-lockctl pause MINUTES|boot     don't lock for a while (boot = until resumed or reboot)
+#   phone-lockctl resume                 end a pause
+#   phone-lockctl enable|disable         phone-lock on/off (also at boot)
+set -u
+CONF=${PHONE_LOCK_CONF:-/etc/phone-lock.conf}
+PAUSE=${PHONE_LOCK_PAUSE:-/run/phone-lock.pause}
+UNIT=phone-lock
+# key | default | check | what it does (same defaults as /usr/local/sbin/phone-lock)
+SETTINGS=(
+    "PHONE_BT||mac|the phone's Bluetooth address"
+    "LOCK_AFTER|10|int 3 600|seconds without the phone (out of range, link lost) before locking"
+    "RSSI_LOCK|-1|rssi|signal at or below this counts as moved away (off = only leaving range locks)"
+    "RSSI_WEAK|4|int 1 50|that many weak readings ..."
+    "RSSI_WINDOW|5|int 1 50|... among the last this many (10 readings a second) lock"
+    "LSTO_SLOTS|4800|int 1600 32000|dropped Bluetooth link noticed after this many 0.625 ms slots (4800 = 3 s)"
+)
+die() { echo "phone-lockctl: $*" >&2; exit 1; }
+key_of() { echo "${1%%|*}"; }
+field() { local IFS='|'; read -r -a f <<<"$1"; echo "${f[$2]}"; }
+spec() { local s; for s in "${SETTINGS[@]}"; do [[ $(key_of "$s") == "$1" ]] && { echo "$s"; return 0; }; done; return 1; }
+
+conf_get() { [[ -r $CONF ]] && sed -n "s/^$1=//p" "$CONF" | tail -1; }
+
+valid() {  # valid KEY VALUE
+    local check; check=$(field "$(spec "$1")" 2) || return 1
+    case $check in
+        mac) [[ $2 =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] ;;
+        rssi) [[ $2 == off ]] || { [[ $2 =~ ^-[0-9]+$ ]] && (( $2 >= -40 && $2 <= -1 )); } ;;
+        int*) local lo hi; read -r _ lo hi <<<"$check"; [[ $2 =~ ^[0-9]+$ ]] && (( 10#$2 >= lo && 10#$2 <= hi )) ;;
+        *) return 1 ;;
+    esac
+}
+
+write_conf() {  # write_conf: the conf from the assoc array NEW (only keys that differ from the default or are set)
+    local tmp s k
+    tmp=$(mktemp "$CONF.XXXXXX") || die "can't write $CONF"
+    { echo "# phone-lock settings (phone-lockctl / knobs). Defaults: phone-lockctl get"
+      for s in "${SETTINGS[@]}"; do k=$(key_of "$s"); [[ -n ${NEW[$k]:-} ]] && echo "$k=${NEW[$k]}"; done
+    } > "$tmp"
+    chmod 644 "$tmp"; mv "$tmp" "$CONF"
+}
+
+load_new() { declare -gA NEW=(); local s k v; for s in "${SETTINGS[@]}"; do k=$(key_of "$s"); v=$(conf_get "$k"); [[ -n $v ]] && NEW[$k]=$v; done; }
+
+need_root() { [[ $EUID -eq 0 ]] || die "needs root: sudo phone-lockctl $*"; }
+
+restart() { systemctl is-enabled --quiet "$UNIT" && systemctl restart "$UNIT"; true; }
+
+cmd=${1:-get}; shift || true
+case $cmd in
+    get|status)
+        for s in "${SETTINGS[@]}"; do
+            k=$(key_of "$s"); v=$(conf_get "$k")
+            if [[ -n $v ]]; then echo "$k $v set"; else echo "$k $(field "$s" 1) default"; fi
+        done
+        echo "enabled $(systemctl is-enabled "$UNIT" 2>/dev/null | head -1)"
+        echo "active $(systemctl is-active "$UNIT" 2>/dev/null | head -1)"
+        pu=; [[ -r $PAUSE ]] && read -r pu < "$PAUSE"
+        printf -v now '%(%s)T' -1
+        if [[ $pu =~ ^[0-9]+$ ]] && (( pu == 0 || pu > now )); then echo "paused ${pu}"; else echo "paused no"; fi ;;
+    set)
+        need_root set "$@"; (( $# )) || die "set KEY=VALUE …"
+        load_new
+        for kv in "$@"; do
+            k=${kv%%=*} v=${kv#*=}
+            spec "$k" >/dev/null || die "unknown setting $k (see: phone-lockctl get)"
+            valid "$k" "$v" || die "$k=$v isn't allowed ($(field "$(spec "$k")" 2))"
+            NEW[$k]=$v
+        done
+        w=${NEW[RSSI_WINDOW]:-5} wk=${NEW[RSSI_WEAK]:-4}
+        (( wk <= w )) || die "RSSI_WEAK ($wk) can't be more than RSSI_WINDOW ($w)"
+        [[ -n ${NEW[PHONE_BT]:-} ]] || die "PHONE_BT isn't set"
+        write_conf; restart; logger -t phone-lock "settings changed: $*"; echo "set: $*" ;;
+    unset)
+        need_root unset "$@"; (( $# )) || die "unset KEY …"
+        load_new
+        for k in "$@"; do
+            spec "$k" >/dev/null || die "unknown setting $k"
+            [[ $k == PHONE_BT ]] && die "PHONE_BT has no default"
+            unset "NEW[$k]"
+        done
+        w=${NEW[RSSI_WINDOW]:-5} wk=${NEW[RSSI_WEAK]:-4}
+        (( wk <= w )) || die "RSSI_WEAK ($wk) would be more than RSSI_WINDOW ($w): unset both"
+        write_conf; restart; logger -t phone-lock "settings back to default: $*"; echo "default again: $*" ;;
+    pause)
+        need_root pause "$@"
+        case ${1:-} in
+            boot) echo 0 > "$PAUSE"; logger -t phone-lock "paused until resumed"; echo "paused until resumed (or reboot)" ;;
+            *) [[ ${1:-} =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 1440 )) || die "pause MINUTES (1-1440) or pause boot"
+               printf -v now '%(%s)T' -1; echo $(( now + $1 * 60 )) > "$PAUSE"
+               logger -t phone-lock "paused for $1 min"; echo "paused for $1 min" ;;
+        esac ;;
+    resume)
+        need_root resume; rm -f "$PAUSE"; logger -t phone-lock "pause ended"; echo "locking again" ;;
+    enable)  need_root enable;  systemctl enable --now "$UNIT" >/dev/null 2>&1 && echo "phone-lock on" ;;
+    disable) need_root disable; systemctl disable --now "$UNIT" >/dev/null 2>&1 && echo "phone-lock off" ;;
+    help|-h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; for s in "${SETTINGS[@]}"; do printf '  %-12s %s\n' "$(key_of "$s")" "$(field "$s" 3)"; done ;;
+    *) die "unknown command $cmd (phone-lockctl help)" ;;
+esac

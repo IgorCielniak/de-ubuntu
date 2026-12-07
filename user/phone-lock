@@ -158,24 +158,34 @@ PY
 pinger &
 trap 'trap - EXIT TERM INT; kill 0' EXIT TERM INT   # stop the pinger (and its heartbeat) with the service
 
+# Pause (phone-lockctl pause): /run/phone-lock.pause holds the time it ends (0 = until resumed or reboot). While
+# paused, nothing locks; if the phone is still away when the pause ends, it locks then. Read only at the moment
+# it would lock, so it costs nothing otherwise.
+PAUSE=${PHONE_LOCK_PAUSE:-/run/phone-lock.pause}
 # The check runs every second with shell builtins only (no programs started). Whether our own Bluetooth is on
 # (bluetoothctl) only matters at the moment of locking, so it's asked then and not every second.
 exec {nap}<> <(:)                                           # read -t on this fd: sleep without a process
-seen=0 last=0
+seen=0 last=0 pause_logged=0
 while true; do
     printf -v now '%(%s)T' -1
-    v=; read -r v < "$STAMP" 2>/dev/null                   # unreadable or empty: keep the last value
+    v=; read -r v 2>/dev/null < "$STAMP"                   # unreadable or empty: keep the last value
     [[ $v =~ ^[0-9]+$ ]] && last=$v
     if (( now - last < LOCK_AFTER )); then
         [[ $seen == 0 ]] && logger -t phone-lock "phone in range"
-        seen=1
+        seen=1 pause_logged=0
     elif [[ $seen == 1 ]]; then
-        if bt_on; then
-            if (( last == 0 )); then logger -t phone-lock "phone moved away (weak Bluetooth signal): locking"
-            else logger -t phone-lock "phone gone for $((now - last)) s: locking"; fi
-            loginctl lock-sessions
-        fi                                                  # our Bluetooth is off: can't tell, don't lock
-        seen=0                                              # lock once; wait until it's back
+        pu=; read -r pu 2>/dev/null < "$PAUSE"
+        if [[ $pu =~ ^[0-9]+$ ]] && (( pu == 0 || pu > now )); then
+            (( pause_logged )) || logger -t phone-lock "phone away, but locking is paused: not locking"
+            pause_logged=1                                  # still "seen": locks when the pause ends
+        else
+            if bt_on; then
+                if (( last == 0 )); then logger -t phone-lock "phone moved away (weak Bluetooth signal): locking"
+                else logger -t phone-lock "phone gone for $((now - last)) s: locking"; fi
+                loginctl lock-sessions
+            fi                                              # our Bluetooth is off: can't tell, don't lock
+            seen=0 pause_logged=0                           # lock once; wait until it's back
+        fi
     fi
     read -r -t 0.1 -u "$nap" _                              # builtins only: checking 10x a second costs nothing
 done
