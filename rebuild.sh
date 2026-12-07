@@ -14,12 +14,12 @@
 #   dotfiles  ~/.dotfiles (bare repo) from Forgejo, checked out into ~ (overwritten files are kept aside)
 #   lpm       lpm from its GitHub release (signature checked against the key pinned below)
 #   phases    every phase in order, unattended; hands-on prompts (fingerprint, TPM, first backup) are declined
-#   tools     eww 0.6.0, i3lock-color, betterlockscreen, knobs (built with lpm)
+#   tools     eww 0.6.0, i3lock-color, betterlockscreen, knobs, msgs (built with lpm)
 #   user      16b user setup, user services and timers enabled
 # Options:
 #   --yes             no questions at all (secrets step needs RESTIC_PASSWORD / RESTIC_REST_PASSWORD in the env)
 #   --skip-secrets    fresh identity instead (test machines)
-#   --dotfiles SRC    another dotfiles source (git URL or a git bundle file); KNOBS_SRC=… likewise for knobs
+#   --dotfiles SRC    another dotfiles source (git URL or a git bundle file); KNOBS_SRC=… / MSGS_SRC=… likewise for knobs / msgs
 #   --from STEP       start at this step (secrets dotfiles lpm phases tools user)
 #   --only STEP       run just this step
 set -uo pipefail
@@ -160,13 +160,16 @@ step_tools() {
     say "i3lock-color + betterlockscreen (the lock screen)"
     tool i3lock github:Raymo111/i3lock-color
     tool betterlockscreen github:betterlockscreen/betterlockscreen@v4.4.0
-    say "knobs (settings app)"
-    local src=${KNOBS_SRC:-git@forge:igor/knobs.git}
-    if [[ ! -d ~/programming/knobs ]]; then
-        mkdir -p ~/programming
-        git clone "$src" ~/programming/knobs || { warn "knobs: source not reachable ($src; needs the restored SSH key + home/VPN)"; return 1; }
-    fi
-    tool knobs ~/programming/knobs
+    own() {  # name, source (own repos from Forgejo, built with lpm like the rest)
+        if [[ ! -d ~/programming/$1 ]]; then
+            mkdir -p ~/programming
+            git clone "$2" ~/programming/"$1" || { warn "$1: source not reachable ($2; needs the restored SSH key + home/VPN)"; rc=1; return; }
+        fi
+        tool "$1" ~/programming/"$1"
+    }
+    say "knobs (settings app) and msgs (SMS + WhatsApp client)"
+    own knobs "${KNOBS_SRC:-git@forge:igor/knobs.git}"
+    own msgs "${MSGS_SRC:-git@forge:igor/msgs.git}"
     return $rc
 }
 
