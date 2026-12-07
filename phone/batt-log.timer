@@ -1,0 +1,9 @@
+[Unit]
+Description=Battery log every 15 minutes (doesn't wake the phone)
+
+[Timer]
+OnCalendar=*:0/15
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

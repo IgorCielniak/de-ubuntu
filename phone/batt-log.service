@@ -1,0 +1,6 @@
+[Unit]
+Description=Battery log: one reading (batt-log)
+
+[Service]
+Type=oneshot
+ExecStart=/home/defaultuser/.local/bin/batt-log

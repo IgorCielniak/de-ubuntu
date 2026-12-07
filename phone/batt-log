@@ -1,0 +1,35 @@
+#!/bin/sh
+# batt-log (phone) — battery log for overnight drain checks. A user timer adds one line every 15 min (it never wakes
+# the phone: it runs whenever the phone is awake anyway, so gaps are normal while it sleeps deeply).
+#   batt-log            add one reading (the timer does this)
+#   batt-log report [H] drain over the last H hours (default 10: a night), from the gauge's charge counter
+#   batt-log tail       the last readings
+# Columns: epoch capacity% status charge_mAh current_mA temp_C suspends
+LOG=$HOME/.cache/batt-log.tsv
+B=/sys/class/power_supply/battery
+r() { cat "$1" 2>/dev/null || echo 0; }
+case ${1:-log} in
+log)
+    mkdir -p "$HOME/.cache"
+    echo "$(date +%s) $(r $B/capacity) $(r $B/status) $(( $(r $B/charge_counter) / 1000 )) $(( $(r $B/current_now) / 1000 )) $(( $(r $B/temp) / 10 )) $(r /sys/power/suspend_stats/success)" >> "$LOG"
+    [ "$(wc -l < "$LOG")" -gt 3000 ] && { tail -2000 "$LOG" > "$LOG.t"; mv "$LOG.t" "$LOG"; }
+    exit 0 ;;
+tail) tail -${2:-12} "$LOG" | awk '{ printf "%s  %3s%%  %-12s %5s mAh  %6s mA  %s°C\n", strftime("%a %H:%M", $1), $2, $3, $4, $5, $6 }'; exit 0 ;;
+report)
+    [ -s "$LOG" ] || { echo "no readings yet"; exit 1; }
+    awk -v since=$(( $(date +%s) - ${2:-10} * 3600 )) '
+        $1 < since { next }
+        { n++; if (n == 1) { t0 = $1; c0 = $4; p0 = $2; s0 = $7 } t1 = $1; c1 = $4; p1 = $2; s1 = $7
+          if ($3 != "Discharging") ch++; if (prev && $1 - prev > gap) gap = $1 - prev; prev = $1 }
+        END {
+            if (n < 2) { print "not enough readings in that time"; exit 1 }
+            h = (t1 - t0) / 3600
+            printf "%s → %s (%.1f h, %d readings, longest gap %d min)\n", strftime("%a %H:%M", t0), strftime("%a %H:%M", t1), h, n, gap / 60
+            printf "battery  %d%% → %d%%   %d → %d mAh\n", p0, p1, c0, c1
+            if (ch) printf "note: %d readings while charging/full: the drain below is off\n", ch
+            if (c0 > c1 && h > 0) printf "drain    %.1f mAh/h  (%.2f %%/h; a full battery would last %.0f h like this)\n", (c0 - c1) / h, (p0 - p1) / h, 3760 / ((c0 - c1) / h)
+            else print "drain    none measurable yet"
+            printf "suspends %d (%.1f an hour)\n", s1 - s0, (s1 - s0) / h
+        }' "$LOG" ;;
+*) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
