@@ -10,6 +10,11 @@
 # for this link (default 20 s). So nothing has to be sent: no traffic means the phone isn't woken every 2 s
 # (measured: that was ~40 % of its wakeups while locked). Once a minute a small directory query still checks that
 # the phone really answers.
+# In range isn't the same as nearby (Bluetooth still reaches downstairs), so the signal strength the laptop's own
+# Bluetooth chip measures on that link (RSSI, read locally: the phone isn't woken) counts too: 0 = strong (at the
+# desk); about -11..-24 one floor down. When it stays at RSSI_LOCK or weaker for RSSI_SECONDS (middle of the last
+# three 2-s readings, so one stray value doesn't count), the phone counts as gone and the screen locks at once.
+# RSSI_LOCK=off in /etc/phone-lock.conf turns that off (then only leaving Bluetooth range locks).
 . "${PHONE_LOCK_CONF:-/etc/phone-lock.conf}" 2>/dev/null
 [[ -n ${PHONE_BT:-} ]] || { echo "no PHONE_BT in /etc/phone-lock.conf"; exit 1; }
 LOCK_AFTER=${LOCK_AFTER:-10}
@@ -18,15 +23,29 @@ echo 0 > "$STAMP"
 bt_on() { bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; }
 
 LSTO_SLOTS=${LSTO_SLOTS:-4800}                     # link supervision timeout in 0.625 ms slots: 4800 = 3 s
+RSSI_LOCK=${RSSI_LOCK:--12}                        # "far": signal at or below this (off = don't use the signal)
+RSSI_SECONDS=${RSSI_SECONDS:-8}                    # ... for this long
 
 pinger() {  # holds the SDP channel while our Bluetooth is on; STAMP = last moment the phone was known in range
     while true; do
-        bt_on && python3 -I - "$PHONE_BT" "$STAMP" "$LSTO_SLOTS" <<'PY'
-import select, socket, struct, subprocess, sys, time
-mac, stamp, lsto = sys.argv[1], sys.argv[2], sys.argv[3]
-def mark():
+        bt_on && python3 -I - "$PHONE_BT" "$STAMP" "$LSTO_SLOTS" "$RSSI_LOCK" "$RSSI_SECONDS" <<'PY'
+import re, select, socket, struct, subprocess, sys, time
+mac, stamp, lsto, rssi_lock, rssi_secs = sys.argv[1:6]
+use_rssi = rssi_lock != "off"
+rssi_lock = int(rssi_lock) if use_rssi else 0
+rssi_secs = float(rssi_secs)
+def mark(t=None):
     with open(stamp, "w") as f:
-        f.write(f"{int(time.time())}\n")
+        f.write(f"{int(time.time()) if t is None else t}\n")
+readings, far_since = [], None
+def rssi():
+    """signal strength of the link as the laptop's controller sees it (None if it can't be read)"""
+    try:
+        out = subprocess.run(["hcitool", "rssi", mac], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"RSSI return value: (-?\d+)", out)
+    return int(m.group(1)) if m else None
 s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
 s.settimeout(10)
 try:
@@ -65,8 +84,22 @@ while True:
         except OSError:
             sys.exit(0)
         asked, next_query = now, now + 60
-    if missed == 0:
-        mark()                              # link up and answering: in range
+    far = False
+    if use_rssi:
+        r = rssi()
+        if r is None:                       # can't tell: judge by the link alone
+            readings, far_since = [], None
+        else:
+            readings = (readings + [r])[-3:]
+            if len(readings) == 3 and sorted(readings)[1] <= rssi_lock:
+                far_since = far_since or now
+                far = now - far_since >= rssi_secs
+            else:
+                far_since = None
+    if far:
+        mark(0)                             # weak signal for long enough: gone (the screen locks now)
+    elif missed == 0 and far_since is None:
+        mark()                              # link up, answering, signal fine: nearby
 PY
         sleep 2     # phone out of range (connect failed) or the link dropped: try again
     done
@@ -86,7 +119,8 @@ while true; do
         seen=1
     elif [[ $seen == 1 ]]; then
         if bt_on; then
-            logger -t phone-lock "phone gone for $((now - last)) s: locking"
+            if (( last == 0 )); then logger -t phone-lock "phone moved away (weak Bluetooth signal): locking"
+            else logger -t phone-lock "phone gone for $((now - last)) s: locking"; fi
             loginctl lock-sessions
         fi                                                  # our Bluetooth is off: can't tell, don't lock
         seen=0                                              # lock once; wait until it's back
