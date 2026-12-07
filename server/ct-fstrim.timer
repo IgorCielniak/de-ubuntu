@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly pct fstrim of all running containers
+[Timer]
+OnCalendar=Sun 05:45
+Persistent=true
+RandomizedDelaySec=15min
+[Install]
+WantedBy=timers.target

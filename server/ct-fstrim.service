@@ -1,0 +1,8 @@
+[Unit]
+Description=Return freed container space to the thin pool (pct fstrim)
+OnFailure=notify-failure@%n.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ct-fstrim
+Nice=10
+IOSchedulingClass=idle

@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly Docker cleanup on the CI runner (CT 102)
+[Timer]
+OnCalendar=Sun 05:00
+Persistent=true
+RandomizedDelaySec=30min
+[Install]
+WantedBy=timers.target
