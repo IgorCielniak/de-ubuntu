@@ -107,7 +107,7 @@ if [[ $cmd == verify ]]; then
     snap=$(restic --no-lock snapshots --host x280 --latest 1 --json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin); print(s[-1]["short_id"] if s else "")')
     [[ -n $snap ]] || fail "no snapshot found"
     tmp=$(mktemp -d /var/tmp/backup-verify.XXXXXX); VTMP=$tmp        # removed by the EXIT trap (with the tunnel)
-    restic --no-lock ls --json "$snap" /home /etc 2>/dev/null | python3 -c '
+    restic --no-lock ls --recursive --json "$snap" /home /etc 2>/dev/null | python3 -c '
 import json, os, random, re, sys
 from datetime import datetime
 pick, n = [], 0
