@@ -2,20 +2,42 @@
 # phone-lock (root service): lock the screen when the paired phone leaves Bluetooth range.
 # Locks once when the phone has not answered for LOCK_AFTER seconds after being seen; never unlocks.
 # Does nothing while the laptop's own Bluetooth is off. Config: /etc/phone-lock.conf (PHONE_BT=AA:BB:..)
+#
+# One continuous l2ping keeps ONE Bluetooth link open and answers every 2 s. (A separate `l2ping -c 1` every
+# few seconds opened and closed a new connection each time whenever nothing else — like Bluetooth audio — held
+# the link, so the phone showed "connected / disconnected" every 3-4 seconds.)
 . "${PHONE_LOCK_CONF:-/etc/phone-lock.conf}" 2>/dev/null
 [[ -n ${PHONE_BT:-} ]] || { echo "no PHONE_BT in /etc/phone-lock.conf"; exit 1; }
-LOCK_AFTER=${LOCK_AFTER:-10} INTERVAL=${INTERVAL:-2}
-seen=0 last=0
+LOCK_AFTER=${LOCK_AFTER:-10}
+STAMP=${PHONE_LOCK_STAMP:-/run/phone-lock.last}   # time of the last answer
+echo 0 > "$STAMP"
+bt_on() { bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; }
+
+pinger() {  # keeps one l2ping running while our Bluetooth is on; every answer updates STAMP
+    while true; do
+        if bt_on; then
+            stdbuf -oL l2ping -d 2 -t 3 "$PHONE_BT" 2>/dev/null | while read -r line; do
+                case $line in *"bytes from"*) date +%s > "$STAMP" ;; esac
+            done
+        fi
+        sleep 5     # phone out of range (connect failed) or the link dropped: try again
+    done
+}
+pinger &
+trap 'trap - EXIT TERM INT; kill 0' EXIT TERM INT   # stop the pinger (and its l2ping) with the service
+
+seen=0
 while true; do
-    if ! bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; then
-        seen=0                                          # our Bluetooth is off: can't tell, don't lock
-    elif timeout 4 l2ping -c 1 -t 2 "$PHONE_BT" >/dev/null 2>&1; then
+    now=$(date +%s); last=$(cat "$STAMP" 2>/dev/null || echo 0)
+    if ! bt_on; then
+        seen=0                                              # our Bluetooth is off: can't tell, don't lock
+    elif (( now - last < LOCK_AFTER )); then
         [[ $seen == 0 ]] && logger -t phone-lock "phone in range"
-        seen=1 last=$SECONDS
-    elif [[ $seen == 1 ]] && (( SECONDS - last >= LOCK_AFTER )); then
-        logger -t phone-lock "phone gone for $((SECONDS - last)) s: locking"
+        seen=1
+    elif [[ $seen == 1 ]]; then
+        logger -t phone-lock "phone gone for $((now - last)) s: locking"
         loginctl lock-sessions
-        seen=0                                          # lock once; wait until it's back
+        seen=0                                              # lock once; wait until it's back
     fi
-    sleep "$INTERVAL"
+    sleep 1
 done
