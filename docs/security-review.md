@@ -118,3 +118,13 @@ key in authorized_keys. Fixing 1 (encryption, Secure Boot) also closes the TPM-u
 3. Separate key for root on Proxmox, not in the keyring (together, 30 min).
 4. GRUB password for editing and recovery (I write it, you run it).
 5. Decide on the kernel (mainline vs Ubuntu 7.0); then full-disk encryption with TPM + PIN when you have an evening.
+
+## Done (2026-12-08)
+
+- Phase 22 run: phone link firewall limited to home / VPN / hotspot; GRUB password (user `admin`) for editing and
+  other kernels, recovery entries removed.
+- Root on Proxmox: own key `~/.ssh/root/proxmox_ed25519`; the everyday key no longer logs in as root (backup of the
+  old list: /root/authorized_keys.bak-2026-12-08 on server0). Unlocked by **fingerprint** (`rootkey`): the passphrase
+  is sealed in the TPM as root, so reading it needs sudo; the key lives in its own agent for 4 h and is forgotten at
+  every screen lock. Never stored in the login keyring (a program running as you can't take it silently).
+- Still open: BIOS supervisor password (you, F1), kernel choice, full-disk encryption.
