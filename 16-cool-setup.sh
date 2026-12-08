@@ -17,8 +17,9 @@ apt-get install -y rofi rofimoji qalc xdotool xclip xsel autorandr playerctl kha
     rofi-dev libqalculate-dev
 apt-get install -y --no-install-recommends kdeconnect
 
-echo "== firewall: KDE Connect (phone link) only from private networks (home, hotspot, VPN)"
-for net in 192.168.0.0/16 172.16.0.0/12 10.0.0.0/8; do
+echo "== firewall: KDE Connect (phone link) only from home, the home VPN and the phone's hotspot"
+# (not every private range: public Wi-Fi uses them too — see docs/security-review.md, phase 22)
+for net in 192.168.1.0/24 10.8.0.0/24 172.28.172.0/24; do
     ufw allow from $net to any port 1714:1764 proto tcp comment "KDE Connect" >/dev/null
     ufw allow from $net to any port 1714:1764 proto udp comment "KDE Connect" >/dev/null
 done
