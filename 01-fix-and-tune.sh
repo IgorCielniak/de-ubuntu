@@ -90,10 +90,13 @@ PY
   asuser mkdir -p "$H/.config/systemd/user/timers.target.wants"
   asuser tee "$H/.config/systemd/user/mainline-notify.service" >/dev/null <<'EOF'
 [Unit]
-Description=Check for new mainline kernel
+Description=Check for a new mainline kernel (notification + bar marker: ~/.local/bin/kernel-notify)
+Wants=network-online.target
+After=network-online.target
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/mainline notify
+# not `mainline notify`: its notification helper runs in the background and systemd kills it before it shows
+ExecStart=%h/.local/bin/kernel-notify check
 EOF
   asuser tee "$H/.config/systemd/user/mainline-notify.timer" >/dev/null <<'EOF'
 [Unit]
