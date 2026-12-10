@@ -8,8 +8,33 @@
 #      (they boot a root shell). Skipped when run unattended (rebuild.sh) — run this script again by hand for it.
 # Run:   sudo bash ~/de-ubuntu/22-security.sh
 # Undo the GRUB part:  sudo bash ~/de-ubuntu/22-security.sh --undo-grub
+# Only the knobs rules helper (3.):  sudo bash ~/de-ubuntu/22-security.sh --fw-helper
+#   3. fw-status: lets knobs list the firewall rules (ufw keeps them root-only). No arguments, changes nothing;
+#      a passwordless sudo rule for exactly this path with no arguments ("").
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }
+
+install_fw_helper() {
+    printf '%s\n' '#!/bin/sh' \
+        '# fw-status: print the firewall rules for knobs (de-ubuntu phase 22). Takes no arguments, changes nothing.' \
+        'exec /usr/sbin/ufw status numbered' > /usr/local/sbin/fw-status
+    chmod 755 /usr/local/sbin/fw-status
+    local u=${SUDO_USER:-$(logname 2>/dev/null || true)}
+    if [[ -n $u && $u != root ]]; then
+        printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/fw-status ""\n' "$u" > /etc/sudoers.d/fw-status.new
+        chmod 440 /etc/sudoers.d/fw-status.new
+        if visudo -cqf /etc/sudoers.d/fw-status.new; then
+            mv /etc/sudoers.d/fw-status.new /etc/sudoers.d/fw-status
+        else
+            rm -f /etc/sudoers.d/fw-status.new; echo "   !! sudo rule for fw-status rejected by visudo"; return 1
+        fi
+    fi
+    echo "   fw-status installed (knobs → Firewall lists the rules)"
+}
+if [[ ${1:-} == --fw-helper ]]; then
+    install_fw_helper
+    exit 0
+fi
 
 PWFILE=/etc/grub.d/01_password
 DEFAULTS=/etc/default/grub.d/90-security.cfg
@@ -33,6 +58,7 @@ for net in $NETS; do
     for proto in tcp udp; do ufw allow from $net to any port 1714:1764 proto $proto comment "KDE Connect" >/dev/null; done
 done
 ufw status | grep "KDE Connect" | awk '{print "   " $0}'
+install_fw_helper
 
 echo "== 2. GRUB password"
 if [[ -n ${DEUBUNTU_AUTO:-} || ! -t 0 ]]; then
