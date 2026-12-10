@@ -8,9 +8,10 @@
 #      (they boot a root shell). Skipped when run unattended (rebuild.sh) — run this script again by hand for it.
 # Run:   sudo bash ~/de-ubuntu/22-security.sh
 # Undo the GRUB part:  sudo bash ~/de-ubuntu/22-security.sh --undo-grub
-# Only the knobs rules helper (3.):  sudo bash ~/de-ubuntu/22-security.sh --fw-helper
-#   3. fw-status: lets knobs list the firewall rules (ufw keeps them root-only). No arguments, changes nothing;
-#      a passwordless sudo rule for exactly this path with no arguments ("").
+# Only the knobs helpers (3.):  sudo bash ~/de-ubuntu/22-security.sh --knobs-helpers   (--fw-helper: the same)
+#   3. knobs helpers, both read-only with passwordless sudo rules:
+#      fw-status: the firewall rules (ufw keeps them root-only); no arguments ("" in the rule).
+#      knobs-read VERB: AppArmor profiles, disk health (SMART), boot menu entries, TLP status; checks its arguments.
 set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }
 
@@ -30,8 +31,21 @@ install_fw_helper() {
         fi
     fi
     echo "   fw-status installed (knobs → Firewall lists the rules)"
+    # knobs-read: the other root-only reads (AppArmor, disk health, boot menu, TLP). Read-only by construction,
+    # checks its own arguments, so the rule allows any arguments.
+    install -m755 -o root -g root "$(dirname "$(readlink -f "$0")")/knobs-read" /usr/local/sbin/knobs-read
+    if [[ -n $u && $u != root ]]; then
+        printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/knobs-read\n' "$u" > /etc/sudoers.d/knobs-read.new
+        chmod 440 /etc/sudoers.d/knobs-read.new
+        if visudo -cqf /etc/sudoers.d/knobs-read.new; then
+            mv /etc/sudoers.d/knobs-read.new /etc/sudoers.d/knobs-read
+        else
+            rm -f /etc/sudoers.d/knobs-read.new; echo "   !! sudo rule for knobs-read rejected by visudo"; return 1
+        fi
+    fi
+    echo "   knobs-read installed ($(/usr/local/sbin/knobs-read verbs))"
 }
-if [[ ${1:-} == --fw-helper ]]; then
+if [[ ${1:-} == --fw-helper || ${1:-} == --knobs-helpers ]]; then
     install_fw_helper
     exit 0
 fi

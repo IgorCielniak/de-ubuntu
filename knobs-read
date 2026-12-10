@@ -1,0 +1,34 @@
+#!/bin/sh
+# knobs-read: print root-only system state for knobs (de-ubuntu phase 22). Read-only by construction: every verb
+# runs one fixed command that only reports; arguments are checked against a strict pattern. knobs runs it with
+# `sudo -n` (a passwordless rule for this path); nothing it can do changes the system.
+#   knobs-read ufw-rules          ufw status numbered
+#   knobs-read aa-status          AppArmor profiles and processes (aa-status --json)
+#   knobs-read smart DEV          disk health: smartctl -a -j /dev/DEV   (DEV: nvme0, nvme0n1, sda…)
+#   knobs-read grub-entries       the boot menu's entries and its password setting (from /boot/grub/grub.cfg)
+#   knobs-read tlp-stat           TLP's battery and power status (tlp-stat -b -s)
+#   knobs-read verbs              the verbs this version knows
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH LC_ALL=C
+case ${1:-} in
+ufw-rules)    [ $# -eq 1 ] || exit 2; exec ufw status numbered ;;
+aa-status)    [ $# -eq 1 ] || exit 2; exec aa-status --json ;;
+smart)
+    [ $# -eq 2 ] || exit 2
+    case $2 in
+        nvme[0-9]|nvme[0-9]n[0-9]|sd[a-z]) ;;
+        *) echo "knobs-read: not a disk: $2" >&2; exit 2 ;;
+    esac
+    [ -b "/dev/$2" ] || [ -c "/dev/$2" ] || { echo "knobs-read: no /dev/$2" >&2; exit 2; }
+    exec smartctl -a -j "/dev/$2" ;;
+grub-entries)
+    [ $# -eq 1 ] || exit 2
+    f=/boot/grub/grub.cfg
+    [ -r $f ] || { echo "knobs-read: no $f" >&2; exit 1; }
+    # entries (name + whether they need the password) and the superusers line; never the password hash
+    grep -E "^[[:space:]]*(menuentry|submenu) |^set (superusers|default|timeout)=" $f | sed -E 's/[[:space:]]*\{[[:space:]]*$//' ;;
+tlp-stat)     [ $# -eq 1 ] || exit 2; exec tlp-stat -b -s ;;
+verbs)        echo "ufw-rules aa-status smart grub-entries tlp-stat" ;;
+*)            echo "usage: knobs-read ufw-rules|aa-status|smart DEV|grub-entries|tlp-stat|verbs" >&2; exit 2 ;;
+esac
